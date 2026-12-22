@@ -1,0 +1,27 @@
+[
+  {
+    "title": "Gaussian integral",
+    "domain": "math",
+    "latex": "\\int_{-\\infty}^{\\infty} e^{-x^2}\\,dx"
+  },
+  {
+    "title": "Euler limit",
+    "domain": "math",
+    "latex": "\\lim_{n\\to\\infty} \\left(1+\\frac{1}{n}\\right)^n"
+  },
+  {
+    "title": "de Broglie wavelength",
+    "domain": "physics",
+    "latex": "\\lambda = \\frac{h}{p}"
+  },
+  {
+    "title": "Schrödinger expectation value",
+    "domain": "physics",
+    "latex": "\\langle \\psi | \\hat{H} | \\psi \\rangle"
+  },
+  {
+    "title": "Maxwell-Gauss law",
+    "domain": "physics",
+    "latex": "\\nabla \\cdot \\mathbf{E} = \\frac{\\rho}{\\varepsilon_0}"
+  }
+]
