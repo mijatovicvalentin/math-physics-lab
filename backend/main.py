@@ -9,11 +9,12 @@ from fastapi import FastAPI, HTTPException, Query, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, computed_field, field_validator
 from starlette.config import Config
 
 from . import db
 from .solver import disambiguator, engine, learner, parser, verifier
+from .solver.physics_preprocessor import PhysicsNotation
 
 
 @asynccontextmanager
@@ -102,13 +103,25 @@ class Solution(BaseModel):
     problem_id: int | None
     solution_id: int | None
     symbols_found: list[str]
+    physics_metadata: PhysicsNotation | None = None
     storage_warning: str | None = None
     solver_engine: str | None
     status: str | None
     final_latex: str
     steps_json: list[dict]
-    verification_status: str
+    verification_status: Literal["verified", "numerical_only", "unverified"]
     error_notes: list[str]
+
+    @field_validator("verification_status", mode="before")
+    @classmethod
+    def normalize_legacy_status(cls, status):
+        # Older database rows can carry the retired "failed" status.
+        return "unverified" if status == "failed" else status
+
+    @computed_field
+    @property
+    def error_note(self) -> str | None:
+        return "\n".join(self.error_notes) or None
 
 
 class SimilarProblem(Solution):
@@ -163,9 +176,11 @@ def _solve(problem: dict, conn=None) -> dict:
         raise HTTPException(status_code=422, detail="The LaTeX could not be parsed unambiguously.") from exc
 
     symbols = parser.symbols_found(task)
-    candidates = disambiguator.disambiguate(symbols, context)
-    if candidates:
-        return {"status": "needs_disambiguation", "candidates": candidates}
+    # Choosing a scalar meaning for E or H cannot resolve vector or operator syntax.
+    if not isinstance(task, PhysicsNotation):
+        candidates = disambiguator.disambiguate(symbols, context)
+        if candidates:
+            return {"status": "needs_disambiguation", "candidates": candidates}
 
     result = engine.solve(task)
     report = verifier.verify(latex, result, context)
@@ -190,7 +205,10 @@ def _solve(problem: dict, conn=None) -> dict:
             "solution_id": None,
             "storage_warning": f"Result not saved. {DATABASE_UNAVAILABLE} Discussions are unavailable.",
         }
-    return {**result, **report, **saved, "symbols_found": symbols}
+    response = {**result, **saved, **report, "symbols_found": symbols}
+    if isinstance(task, PhysicsNotation):
+        response["physics_metadata"] = task
+    return response
 
 
 @app.post("/solve", response_model=Solution | Ambiguity, response_model_exclude_unset=True)
@@ -211,7 +229,10 @@ def similar_problems(
 ):
     """Return verified library solutions ranked by shared symbols in the same domain."""
     names = [name for group in symbols for name in group.split(",")]
-    return learner.find_similar(domain, names, exclude_problem_id=exclude_problem_id, limit=limit)
+    matches = learner.find_similar(
+        domain, names, allow_numerical_only=False, exclude_problem_id=exclude_problem_id, limit=limit,
+    )
+    return [match for match in matches if match.get("verification_status") == "verified"]
 
 
 @app.get("/problems/{id}", response_model=ProblemDetails, response_model_exclude_unset=True)
@@ -229,6 +250,8 @@ def get_problem(
                 raise HTTPException(status_code=404, detail="Solution not found for this problem")
             if solution is None and auto_solve:
                 solution = _solve(problem, conn)
+            elif solution and solution["solver_engine"] == "unparsed":
+                solution["physics_metadata"] = problem["normalized_ast"]
             problem["solution"] = solution
         else:
             problem.pop("symbol_context")

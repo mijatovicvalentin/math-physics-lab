@@ -38,8 +38,19 @@
     .step-card::after, .match::after { content: ""; position: absolute; inset: 0; z-index: 1; }
     .step-card math-field, .match math-field { position: relative; z-index: 0; background: transparent; border: none; }
     .step-card[aria-expanded="true"] { background: #f3f7fd; }
-    .step-heading { display: flex; justify-content: space-between; gap: .5rem; }
-    .toggle { color: #215ab1; font-size: .9rem; font-weight: 600; }
+    .step-heading, .match-heading { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
+    .match-heading { justify-content: space-between; }
+    .toggle { margin-left: auto; color: #215ab1; font-size: .9rem; font-weight: 600; }
+    .verification-badge {
+      display: inline-flex; align-items: center; gap: .4rem; border-radius: 1rem;
+      padding: .2rem .65rem; font-size: .8rem; font-weight: 650;
+      background: #fcebea; color: #922b24;
+    }
+    .verification-badge::before { content: ""; width: .45rem; height: .45rem; border-radius: 50%; background: currentColor; }
+    .verification-badge[data-status="verified"] { background: #e1f5ea; color: #126344; }
+    .verification-badge[data-status="numerical_only"] { background: #fff1ce; color: #784b09; }
+    .verification-note { display: block; margin-top: .5rem; color: #603732; font-size: .925rem; white-space: pre-line; overflow-wrap: anywhere; }
+    .verification-note:empty, .note:empty, #solve-status:empty { display: none; }
     .step-card math-field { display: block; font-size: 1.25rem; margin: .5rem 0; }
     .note, time, .thread-status { color: #50627a; font-size: .9rem; }
     .discussion { padding: 1rem; border-top: 1px solid #dfe6ee; }
@@ -88,18 +99,24 @@
 
   <template id="match-template">
     <button type="button" class="match">
-      <strong></strong>
+      <span class="match-heading"><strong></strong><span class="verification-badge"></span></span>
       <math-field read-only tabindex="-1"></math-field>
       <small></small>
+      <span class="verification-note"></span>
     </button>
   </template>
 
   <template id="step-template">
     <article class="step">
       <button class="step-card" type="button" aria-expanded="false">
-        <span class="step-heading"><strong></strong><span class="toggle">Discuss</span></span>
+        <span class="step-heading">
+          <strong></strong>
+          <span class="verification-badge"></span>
+          <span class="toggle">Discuss</span>
+        </span>
         <math-field read-only tabindex="-1"></math-field>
         <span class="note"></span>
+        <span class="verification-note"></span>
       </button>
       <section class="discussion" hidden>
         <ol></ol>
@@ -113,6 +130,6 @@
     </article>
   </template>
 
-  <script type="module" src="./app.js?v=4"></script>
+  <script type="module" src="./app.js?v=6"></script>
 </body>
 </html>

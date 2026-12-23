@@ -14,6 +14,7 @@ const KEYPAD_TABS = {
     { label: "μ₀", insert: "\\mu_0" },
   ],
   "Vectors & Quantum": [
+    { label: "Flux integral", insert: "\\oint \\vec{E} \\cdot d\\vec{A}" },
     { label: "v⃗", insert: "\\vec{v}" },
     { label: "Ĥ", insert: "\\hat{H}" },
     { label: "∇", insert: "\\nabla " },
@@ -198,13 +199,38 @@ function bindDiscussion(card, panel, problemId, solutionId, index) {
   });
 }
 
-function renderSteps({ steps_json, problem_id, solution_id }) {
+const verificationLabels = {
+  verified: "Verified",
+  numerical_only: "Numerical only",
+  unverified: "Unverified",
+};
+
+function verificationInfo(result) {
+  const status = Object.hasOwn(verificationLabels, result.verification_status)
+    ? result.verification_status : "unverified";
+  const note = result.error_note || result.error_notes?.join("\n") || "";
+  return { status, label: verificationLabels[status], note };
+}
+
+function renderVerification(card, verification) {
+  const badge = card.querySelector(".verification-badge");
+  badge.dataset.status = verification.status;
+  badge.textContent = verification.label;
+  card.querySelector(".verification-note").textContent = verification.note;
+}
+
+function renderSteps({ steps_json, problem_id, solution_id }, verification) {
   steps_json.forEach((step, index) => {
     const fragment = document.importNode(stepTemplate.content, true);
     const card = fragment.querySelector(".step-card");
     card.querySelector("strong").textContent = "Step " + (index + 1) + " · " + step.title;
-    card.querySelector("math-field").value = step.latex;
-    card.querySelector(".note").textContent = step.note;
+    renderVerification(card, verification);
+    const formula = card.querySelector("math-field");
+    if (step.latex) formula.value = step.latex;
+    else formula.remove();
+    // Review steps can repeat the verifier's explanation with a status prefix.
+    const note = (step.note || "").replace(/^unverified\s*—\s*/i, "");
+    if (note !== verification.note) card.querySelector(".note").textContent = note;
     if (Number.isSafeInteger(problem_id) && Number.isSafeInteger(solution_id)) {
       bindDiscussion(card, fragment.querySelector(".discussion"), problem_id, solution_id, index);
     } else {
@@ -236,6 +262,7 @@ function resetResults() {
 function matchButton(match) {
   const fragment = document.importNode(matchTemplate.content, true);
   const button = fragment.querySelector("button");
+  renderVerification(button, verificationInfo(match));
   button.querySelector("strong").textContent = match.title;
   button.querySelector("math-field").value = match.raw_latex;
   button.querySelector("small").textContent = match.overlap === 1
@@ -263,8 +290,9 @@ async function loadSimilar(result) {
   for (const symbol of result.symbols_found) params.append("symbols", symbol);
   similarStatus.textContent = "Finding verified problems…";
   try {
-    const matches = await request("/problems/similar?" + params);
+    const results = await request("/problems/similar?" + params);
     if (version !== viewVersion) return;
+    const matches = results.filter(match => match?.verification_status === "verified");
     similarStatus.textContent = matches.length ? "" : "No verified matches in this domain yet.";
     similarList.replaceChildren(...matches.map(matchButton));
   } catch (error) {
@@ -282,21 +310,16 @@ function showResult(result) {
     renderDisambiguation(result.candidates);
     return;
   }
-  const labels = {
-    verified: "Verified",
-    numerical_only: "Numerical check only",
-    unverified: "Unverified",
-  };
+  const verification = verificationInfo(result);
   const meanings = [];
   for (const [symbol, entry] of Object.entries(symbolContext)) {
     const meaning = typeof entry === "string" ? entry : entry?.meaning;
     if (meaning) meanings.push(symbol + " — " + meaning.replaceAll("_", " "));
   }
-  solveStatus.textContent = [
-    labels[result.verification_status] || "Unverified", ...meanings, ...result.error_notes,
-  ].join(" · ");
+  solveStatus.textContent = result.steps_json.length ? meanings.join(" · ")
+    : [verification.label, ...meanings, verification.note].filter(Boolean).join(" · ");
   storageWarning.textContent = result.storage_warning || "";
-  renderSteps(result);
+  renderSteps(result, verification);
   loadSimilar(result);
 }
 
