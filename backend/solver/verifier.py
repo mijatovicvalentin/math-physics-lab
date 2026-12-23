@@ -7,12 +7,10 @@ from tokenize import TokenError
 
 import pint
 import sympy as sp
-from lark.exceptions import LarkError
 from sympy.core.evalf import PrecisionExhausted
 from sympy.core.function import AppliedUndef
-from sympy.parsing.latex import LaTeXParsingError
 
-from .engine import _parse
+from .parser import parse
 
 
 _UNITS = pint.UnitRegistry()
@@ -39,9 +37,9 @@ def _read(source):
         expr = sp.S.EmptySet
     elif text.startswith(r"\left\{") and text.endswith(r"\right\}"):
         items = text.removeprefix(r"\left\{").removesuffix(r"\right\}")
-        expr = sp.FiniteSet(*(_parse(item) for item in items.split(",")))
+        expr = sp.FiniteSet(*(parse(item) for item in items.split(",")))
     else:
-        expr = _parse(text)
+        expr = parse(text)
     if expr.has(AppliedUndef, sp.nan, sp.zoo) or expr.is_commutative is False:
         raise ValueError("Undefined or unsupported expression.")
     return expr
@@ -255,7 +253,7 @@ def verify(raw_latex, result, symbol_context=None, *, at=None) -> dict:
         exact = _check(task, answer, _unit_map(symbol_context or {}), at)
         verified = exact and status == "solved_symbolic" and engine == "sympy"
         return {"verification_status": "verified" if verified else "numerical_only", "error_notes": []}
-    except (LarkError, LaTeXParsingError, PrecisionExhausted):
+    except PrecisionExhausted:
         reason = "Parsing or numerical precision was insufficient for verification."
     except (pint.errors.PintError, TokenError, SyntaxError) as exc:
         reason = f"Invalid unit expression: {exc}"

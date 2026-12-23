@@ -1,13 +1,45 @@
-from contextlib import nullcontext
+import os
+from contextlib import asynccontextmanager, nullcontext
+from datetime import datetime
+from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import FastAPI, HTTPException, status
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from starlette.config import Config
 
 from . import db
 from .solver import disambiguator, engine, learner, parser, verifier
 
-app = FastAPI()
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # A local development server may supply DATABASE_URL in the project .env.
+    env_file = Path(__file__).resolve().parents[1] / ".env"
+    if "DATABASE_URL" not in os.environ and env_file.is_file():
+        url = Config(env_file)("DATABASE_URL", default=None)
+        if url:
+            os.environ["DATABASE_URL"] = url
+    yield
+
+
+app = FastAPI(lifespan=lifespan)
+frontend_origins = ["http://127.0.0.1:5500", "http://localhost:5500"]
+if frontend_origin := os.getenv("FRONTEND_ORIGIN"):
+    frontend_origins.append(frontend_origin.rstrip("/"))
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=frontend_origins,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type"],
+)
+
+
+@app.exception_handler(db.DatabaseUnavailable)
+async def database_unavailable(request, exc):
+    return JSONResponse(status_code=503, content={"detail": str(exc)})
 
 
 def validate_raw_latex(value: str) -> str:
@@ -17,6 +49,7 @@ def validate_raw_latex(value: str) -> str:
 
 
 RawLatex = Annotated[str, AfterValidator(validate_raw_latex)]
+SymbolContext = dict[str, str | dict[str, str | None] | None]
 
 
 class ProblemCreate(BaseModel):
@@ -33,8 +66,8 @@ class SolveRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     latex: RawLatex
-    domain: str = Field(pattern=r"\S")
-    symbol_context: dict[str, str | dict[str, str | None] | None] = Field(default_factory=dict)
+    domain: str = Field(default="math", pattern=r"\S")
+    symbol_context: SymbolContext = Field(default_factory=dict)
 
 
 class Ambiguity(BaseModel):
@@ -43,8 +76,9 @@ class Ambiguity(BaseModel):
 
 
 class Solution(BaseModel):
-    problem_id: int
-    solution_id: int
+    problem_id: int | None
+    solution_id: int | None
+    storage_warning: str | None = None
     solver_engine: str | None
     status: str | None
     final_latex: str
@@ -54,7 +88,25 @@ class Solution(BaseModel):
 
 
 class ProblemDetails(Problem):
+    symbol_context: SymbolContext | None = None
     solution: Solution | Ambiguity | None = None
+
+
+StepIndex = Annotated[int, Field(ge=0, description="Zero-based position in steps_json")]
+
+
+class DiscussionCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    solution_id: int
+    linked_step_index: StepIndex
+    body: str = Field(min_length=1, pattern=r"^[^\x00]+$")
+
+
+class Discussion(DiscussionCreate):
+    id: int
+    problem_id: int
+    created_at: datetime
 
 
 @app.get("/health")
@@ -90,15 +142,23 @@ def _solve(problem: dict, conn=None) -> dict:
         **result,
         **report,
     }
-    if report["verification_status"] == "verified":
-        saved = learner.learn(record, conn=conn)
-    else:
-        with (db.connect() if conn is None else nullcontext(conn)) as tx:
-            saved = db.save_solution(tx, record)
+    try:
+        if report["verification_status"] == "verified":
+            saved = learner.learn(record, conn=conn)
+        else:
+            with (db.connect() if conn is None else nullcontext(conn)) as tx:
+                saved = db.save_solution(tx, record)
+    except db.DatabaseUnavailable as exc:
+        # A computed answer remains usable without a saved discussion thread.
+        saved = {
+            "problem_id": None,
+            "solution_id": None,
+            "storage_warning": f"Result not saved. {exc} Discussions are unavailable.",
+        }
     return {**result, **report, **saved}
 
 
-@app.post("/solve", response_model=Solution | Ambiguity)
+@app.post("/solve", response_model=Solution | Ambiguity, response_model_exclude_unset=True)
 def solve(request: SolveRequest):
     return _solve({
         "raw_latex": request.latex,
@@ -119,4 +179,24 @@ def get_problem(id: int, include_solution: bool = False, auto_solve: bool = Fals
             if solution is None and auto_solve:
                 solution = _solve(problem, conn)
             problem["solution"] = solution
+        else:
+            problem.pop("symbol_context")
         return problem
+
+
+@app.get("/problems/{problem_id}/discussions", response_model=list[Discussion])
+def get_discussions(problem_id: int, solution_id: int, linked_step_index: StepIndex):
+    with db.connect() as conn:
+        if not db.step_exists(conn, problem_id, solution_id, linked_step_index):
+            raise HTTPException(status_code=404, detail="Solution step not found")
+        return db.list_discussions(conn, problem_id, solution_id, linked_step_index)
+
+
+@app.post("/problems/{problem_id}/discussions", response_model=Discussion, status_code=201)
+def post_discussion(problem_id: int, discussion: DiscussionCreate):
+    with db.connect() as conn:
+        if not db.step_exists(conn, problem_id, discussion.solution_id, discussion.linked_step_index):
+            raise HTTPException(status_code=404, detail="Solution step not found")
+        return db.insert_discussion(
+            conn, problem_id, discussion.solution_id, discussion.linked_step_index, discussion.body
+        )

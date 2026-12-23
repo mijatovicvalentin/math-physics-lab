@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link rel="icon" href="data:," />
+  <title>Math & Physics Lab</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { font: 1rem/1.5 system-ui, sans-serif; max-width: 900px; margin: 2rem auto; padding: 0 1rem; color: #17283e; }
+    button, select, textarea { font: inherit; color: inherit; border: 1px solid #c8d2df; border-radius: 8px; background: white; padding: .45rem .8rem; }
+    button:enabled { cursor: pointer; }
+    button:enabled:hover, .tabs button:disabled { border-color: #235db5; background: #eef5ff; color: #194f9d; }
+    :focus-visible { outline: 3px solid #729cea; outline-offset: 2px; }
+    /* Reserve space for the integral bounds so the keypad and Solve stay in place. */
+    math-field.editor { width: 100%; min-height: 7rem; font-size: 1.5rem; padding: .75rem; border: 1px solid #9faec1; border-radius: 8px; }
+    .tabs, .keypad, .chips, .actions { display: flex; flex-wrap: wrap; gap: .5rem; margin: .75rem 0; align-items: center; }
+    .keypad button { min-width: 3rem; font-size: 1.1rem; }
+    .primary { color: white; background: #215ab1; border-color: #215ab1; font-weight: 600; padding-inline: 1.4rem; }
+    .primary:disabled { opacity: .55; }
+    .actions { margin-top: 1.25rem; }
+    .step { border: 1px solid #c8d2df; border-radius: 10px; margin: .75rem 0; }
+    .step-card { position: relative; isolation: isolate; display: block; width: 100%; text-align: left; padding: 1rem; border: none; }
+    /* Keep clicks on the card even over MathLive's internal controls. */
+    .step-card::after { content: ""; position: absolute; inset: 0; z-index: 1; }
+    .step-card[aria-expanded="true"] { background: #f3f7fd; }
+    .step-heading { display: flex; justify-content: space-between; gap: .5rem; }
+    .toggle { color: #215ab1; font-size: .9rem; font-weight: 600; }
+    .step-card math-field { position: relative; z-index: 0; display: block; background: transparent; border: none; font-size: 1.25rem; margin: .5rem 0; }
+    .note, time, .thread-status { color: #50627a; font-size: .9rem; }
+    .discussion { padding: 1rem; border-top: 1px solid #dfe6ee; }
+    .discussion ol { list-style: none; margin: 0; padding: 0; }
+    .discussion li { border-bottom: 1px solid #e4e9f1; padding-bottom: .75rem; margin-bottom: .75rem; }
+    .discussion p { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 .4rem; }
+    .discussion textarea { display: block; width: 100%; resize: vertical; margin: .5rem 0; }
+    .error-banner, .storage-warning {
+      padding: .8rem 1rem; border-radius: 8px; overflow-wrap: anywhere;
+      border: 1px solid #edb9b6; border-left: 4px solid #b52e28;
+      background: #fff3f2; color: #8d201b;
+    }
+    .storage-warning { background: #fff8e6; border-color: #e4ba65; color: #714a06; }
+    .error-banner:empty, .storage-warning:empty, .thread-status:empty { display: none; }
+  </style>
+</head>
+<body>
+  <h1>Math & Physics Lab</h1>
+
+  <math-field id="editor" class="editor" aria-label="Expression" placeholder="Enter an expression"></math-field>
+
+  <div id="tabs" class="tabs"></div>
+  <div id="keypad" class="keypad"></div>
+
+  <div class="actions">
+    <label for="domain">Domain</label>
+    <select id="domain">
+      <option value="math">Math</option>
+      <option value="physics">Physics</option>
+    </select>
+    <button id="solve-btn" class="primary" type="button">Solve</button>
+  </div>
+  <p id="request-error" class="error-banner" role="alert"></p>
+  <p id="solve-status" role="status"></p>
+  <p id="storage-warning" class="storage-warning" role="status"></p>
+  <div id="disambiguation" class="chips"></div>
+  <div id="steps"></div>
+
+  <template id="step-template">
+    <article class="step">
+      <button class="step-card" type="button" aria-expanded="false">
+        <span class="step-heading"><strong></strong><span class="toggle">Discuss</span></span>
+        <math-field read-only tabindex="-1"></math-field>
+        <span class="note"></span>
+      </button>
+      <section class="discussion" hidden>
+        <ol></ol>
+        <p class="error-banner" role="alert"></p>
+        <p class="thread-status" role="status"></p>
+        <form>
+          <label>Add a comment<textarea rows="2" required></textarea></label>
+          <button class="primary" type="submit">Post comment</button>
+        </form>
+      </section>
+    </article>
+  </template>
+
+  <script type="module" src="./app.js?v=3"></script>
+</body>
+</html>

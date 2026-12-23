@@ -20,6 +20,31 @@ def _counts(database):
     ).fetchone()
 
 
+@pytest.mark.parametrize("origin", ["http://127.0.0.1:5500", "http://localhost:5500"])
+async def test_keypad_requests_without_storage(client, monkeypatch, origin):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    headers = {"Origin": origin}
+    gaussian = await client.post("/solve", headers=headers, json={
+        "latex": EXPRESSIONS["Gaussian integral"], "domain": "math", "symbol_context": {},
+    })
+    assert gaussian.status_code == 200
+    assert gaussian.headers["access-control-allow-origin"] == origin
+    result = gaussian.json()
+    assert result["final_latex"] == r"\sqrt{\pi}"
+    assert result["verification_status"] == "verified"
+    assert result["problem_id"] is None and result["solution_id"] is None
+    assert "not saved" in result["storage_warning"]
+
+    # Older keypad clients omitted domain.
+    ambiguity = await client.post("/solve", headers=headers, json={
+        "latex": r"\lambda", "symbol_context": {},
+    })
+    assert ambiguity.status_code == 200
+    assert ambiguity.json()["status"] == "needs_disambiguation"
+    assert "wavelength" in ambiguity.json()["candidates"][r"\lambda"]
+    assert (await client.get("/problems/1")).status_code == 503
+
+
 @pytest.mark.parametrize(
     ("title", "expected", "symbol"),
     [("Gaussian integral", r"\sqrt{\pi}", "x"), ("Euler limit", "e", "n")],

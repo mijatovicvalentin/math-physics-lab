@@ -13,7 +13,7 @@ _CANDIDATES = {
 
 def disambiguate(
     symbols_found: Iterable[str],
-    symbol_context: Mapping[str, str | None] | None = None,
+    symbol_context: Mapping[str, str | Mapping | None] | None = None,
 ) -> dict[str, list[str]]:
     """Return candidates once per unresolved symbol, in first-seen order.
 
@@ -29,6 +29,8 @@ def disambiguate(
         if symbol not in _CANDIDATES:
             continue
         meaning = context.get(symbol)
-        if not meaning or not meaning.strip():
+        if isinstance(meaning, Mapping):
+            meaning = meaning.get("meaning")
+        if not isinstance(meaning, str) or not meaning.strip():
             unresolved[symbol] = list(_CANDIDATES[symbol])
     return unresolved

@@ -1,19 +1,18 @@
 """SymPy-first solver for raw LaTeX (SymPy's Lark backend) or SymPy tasks."""
 
 import math
-import re
 import warnings
 
 import numpy as np
 import sympy as sp
-from lark import Tree
-from lark.exceptions import LarkError
 from scipy import differentiate, integrate, interpolate, optimize
 from sympy.core.function import AppliedUndef
-from sympy.parsing.latex import LaTeXParsingError, parse_latex
+
+from .parser import parse
 
 
 _OPERATIONS = {
+    sp.Symbol: "Identify the symbol",
     sp.Integral: "Evaluate the integral",
     sp.Limit: "Evaluate the limit",
     sp.Derivative: "Differentiate",
@@ -21,32 +20,6 @@ _OPERATIONS = {
 }
 _UNEVALUATED = (sp.Integral, sp.Limit, sp.Derivative, sp.ConditionSet, sp.CRootOf)
 _FAILURES = (ArithmeticError, ValueError, TypeError, NotImplementedError, sp.PolynomialError)
-_HIGHER_DERIVATIVE = re.compile(r"\\frac\{d\^([1-9]|\{[1-9]\d*\})\}\{d\s*([a-zA-Z])\^\1\}")
-
-
-def _parse(latex: str) -> sp.Basic:
-    if not latex.strip() or "$" in latex:
-        raise ValueError("Expected a raw LaTeX body")
-    text = re.sub(r"\\(?:left|right)\b", "", latex.strip())
-    # Lark treats e as a variable and lacks a token for the constant pi.
-    text = re.sub(r"\\pi\b", r"\\mathit{pi}", text)
-    # Lark otherwise interprets the denominator of d^2/dx^2 as a variable x^2.
-    derivative = _HIGHER_DERIVATIVE.match(text)
-    if derivative:
-        text = text[derivative.end():].strip()
-    task = parse_latex(text, backend="lark")
-    if isinstance(task, Tree) and task.data == "_ambig" and text.startswith(r"\lim"):
-        # A leading limit applies to the whole expression, including its exponent.
-        limits = [child for child in task.children if isinstance(child, sp.Limit)]
-        if len(limits) == 1:
-            task = limits[0]
-    if not isinstance(task, sp.Basic):
-        raise ValueError("Ambiguous input")
-    task = task.xreplace({sp.Symbol("e"): sp.E, sp.Symbol("pi"): sp.pi})
-    if derivative:
-        order, variable = derivative.groups()
-        return sp.Derivative(task, (sp.Symbol(variable), int(order.strip("{}"))))
-    return task
 
 
 def _symbolic(task):
@@ -140,7 +113,7 @@ def solve(
     at: float | None = None,
     bracket: tuple[float, float] | None = None,
 ) -> dict:
-    """Solve a calculus task or a univariate real equation.
+    """Evaluate a symbol, a calculus task or a univariate real equation.
 
     Optional at specifies a derivative evaluation point. For numerical equation
     solving, bracket requests one root within a sign-changing interval.
@@ -161,8 +134,8 @@ def solve(
         return finish("needs_review", "Review required", "", "unverified — " + reason)
 
     try:
-        task = _parse(raw_latex) if isinstance(raw_latex, str) else raw_latex
-    except (LarkError, LaTeXParsingError, *_FAILURES):
+        task = parse(raw_latex) if isinstance(raw_latex, str) else raw_latex
+    except _FAILURES:
         return review("The LaTeX could not be parsed unambiguously.")
     if type(task) not in _OPERATIONS or task.has(AppliedUndef, sp.nan, sp.zoo):
         return review("Unsupported operation or undefined function.")
@@ -182,6 +155,11 @@ def solve(
     })
     try:
         answer = _symbolic(task)
+        if isinstance(task, sp.Symbol):
+            return finish(
+                "solved_symbolic", "Symbolic identity", sp.latex(answer),
+                "The symbol stays unchanged. No equation or numerical value was given.",
+            )
         if not answer.has(*_UNEVALUATED):
             if at is not None:
                 answer = answer.subs(task.variables[0], at)

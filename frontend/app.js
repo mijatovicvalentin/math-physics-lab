@@ -1,0 +1,320 @@
+import "https://esm.sh/mathlive";
+
+const KEYPAD_TABS = {
+  "Calculus & Limits": [
+    { label: "∫_{-∞}^{∞} e^{-x²}", insert: "\\int_{-\\infty}^{\\infty} e^{-x^2}\\,dx" },
+    { label: "lim", insert: "\\lim_{x \\to 0} " },
+    { label: "∮", insert: "\\oint " },
+    { label: "∂/∂x", insert: "\\frac{\\partial}{\\partial x}" },
+  ],
+  "Greek & Constants": [
+    { label: "λ", insert: "\\lambda" },
+    { label: "ℏ", insert: "\\hbar" },
+    { label: "ε₀", insert: "\\varepsilon_0" },
+    { label: "μ₀", insert: "\\mu_0" },
+  ],
+  "Vectors & Quantum": [
+    { label: "v⃗", insert: "\\vec{v}" },
+    { label: "Ĥ", insert: "\\hat{H}" },
+    { label: "∇", insert: "\\nabla " },
+    { label: "⟨ψ|Ĥ|ψ⟩", insert: "\\langle \\psi | \\hat{H} | \\psi \\rangle" },
+  ],
+  "Structures": [
+    { label: "a/b", insert: "\\frac{#@}{#?}" },
+    { label: "x^n", insert: "#@^{#?}" },
+    { label: "x_i", insert: "#@_{#?}" },
+    { label: "√", insert: "\\sqrt{#0}" },
+  ],
+};
+
+const mf = document.getElementById("editor");
+const tabsEl = document.getElementById("tabs");
+const keypadEl = document.getElementById("keypad");
+const disambigEl = document.getElementById("disambiguation");
+const stepsEl = document.getElementById("steps");
+
+let symbolContext = {};
+let newEntryOnKeypad = false;
+let activeTab = Object.keys(KEYPAD_TABS)[0];
+
+function renderKeypad() {
+  tabsEl.replaceChildren();
+  for (const tabName of Object.keys(KEYPAD_TABS)) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.textContent = tabName;
+    btn.disabled = tabName === activeTab;
+    btn.onclick = () => { activeTab = tabName; renderKeypad(); };
+    tabsEl.appendChild(btn);
+  }
+
+  keypadEl.replaceChildren();
+  for (const key of KEYPAD_TABS[activeTab]) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.textContent = key.label;
+    btn.onclick = () => {
+      if (newEntryOnKeypad) mf.select();
+      newEntryOnKeypad = false;
+      mf.insert(key.insert, { focus: true });
+    };
+    keypadEl.appendChild(btn);
+  }
+}
+
+const API = "http://127.0.0.1:8000";
+const solveBtn = document.getElementById("solve-btn");
+const domainEl = document.getElementById("domain");
+const solveStatus = document.getElementById("solve-status");
+const requestError = document.getElementById("request-error");
+const storageWarning = document.getElementById("storage-warning");
+const stepTemplate = document.getElementById("step-template");
+
+async function request(path, data) {
+  let response;
+  try {
+    response = await fetch(API + path, data === undefined ? {} : {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+    });
+  } catch {
+    throw new Error("Cannot reach the solver. Check the connection and try again.");
+  }
+  const result = response.headers.get("content-type")?.includes("application/json")
+    ? await response.json() : null;
+  if (!response.ok) {
+    const detail = Array.isArray(result?.detail) ? result.detail[0]?.msg : result?.detail;
+    throw new Error(detail || "Request failed (" + response.status + ")");
+  }
+  if (result === null) throw new Error("The API did not return JSON.");
+  return result;
+}
+
+// Only row identifiers go in the page URL. Reload the math and comments from the API.
+function updateLink(problemId, stepIndex) {
+  const url = new URL(location.href);
+  for (const [key, value] of [["problem_id", problemId], ["linked_step_index", stepIndex]]) {
+    if (Number.isSafeInteger(value)) url.searchParams.set(key, value);
+    else url.searchParams.delete(key);
+  }
+  if (url.href !== location.href) history.replaceState(null, "", url);
+}
+
+function renderDisambiguation(candidates) {
+  for (const [symbol, meanings] of Object.entries(candidates)) {
+    for (const meaning of meanings) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.textContent = symbol + " — " + meaning.replaceAll("_", " ");
+      chip.onclick = () => {
+        symbolContext[symbol] = meaning;
+        solveExpression();
+      };
+      disambigEl.append(chip);
+    }
+  }
+}
+
+function commentItem(comment) {
+  const item = document.createElement("li");
+  const body = document.createElement("p");
+  body.textContent = comment.body;
+  const time = document.createElement("time");
+  time.dateTime = comment.created_at;
+  time.textContent = new Date(comment.created_at).toLocaleString();
+  item.append(body, time);
+  return item;
+}
+
+function bindDiscussion(card, panel, problemId, solutionId, index) {
+  const path = "/problems/" + problemId + "/discussions";
+  const link = { solution_id: solutionId, linked_step_index: index };
+  const list = panel.querySelector("ol");
+  const message = panel.querySelector(".thread-status");
+  const errorBanner = panel.querySelector(".error-banner");
+  const form = panel.querySelector("form");
+  const input = form.querySelector("textarea");
+  const post = form.querySelector("button");
+  panel.id = "discussion-" + solutionId + "-" + index;
+  panel.setAttribute("aria-label", "Step " + (index + 1) + " discussion");
+  card.setAttribute("aria-controls", panel.id);
+
+  function setBusy(busy) {
+    input.readOnly = busy;
+    post.disabled = busy || !input.value.trim();
+  }
+
+  input.addEventListener("input", () => setBusy(false));
+  card.addEventListener("click", async () => {
+    panel.hidden = !panel.hidden;
+    card.setAttribute("aria-expanded", String(!panel.hidden));
+    card.querySelector(".toggle").textContent = panel.hidden ? "Discuss" : "Hide discussion";
+    updateLink(problemId, panel.hidden ? undefined : index);
+    if (panel.hidden || input.readOnly) return;
+
+    setBusy(true);
+    errorBanner.textContent = "";
+    message.textContent = "Loading discussion…";
+    try {
+      const comments = await request(path + "?" + new URLSearchParams(link));
+      list.replaceChildren(...comments.map(commentItem));
+      message.textContent = comments.length ? "" : "No comments yet.";
+    } catch (error) {
+      message.textContent = "";
+      errorBanner.textContent = "Could not load comments. " + error.message;
+    } finally {
+      setBusy(false);
+    }
+  });
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const body = input.value.trim();
+    if (!body || input.readOnly) return;
+
+    setBusy(true);
+    errorBanner.textContent = "";
+    message.textContent = "Posting…";
+    try {
+      const comment = await request(path, { ...link, body });
+      list.append(commentItem(comment));
+      input.value = "";
+      message.textContent = "Comment posted.";
+      if (panel.isConnected && !panel.hidden) updateLink(problemId, index);
+    } catch (error) {
+      message.textContent = "";
+      errorBanner.textContent = "Could not post comment. " + error.message;
+    } finally {
+      setBusy(false);
+    }
+  });
+}
+
+function renderSteps({ steps_json, problem_id, solution_id }) {
+  steps_json.forEach((step, index) => {
+    const fragment = document.importNode(stepTemplate.content, true);
+    const card = fragment.querySelector(".step-card");
+    card.querySelector("strong").textContent = "Step " + (index + 1) + " · " + step.title;
+    card.querySelector("math-field").value = step.latex;
+    card.querySelector(".note").textContent = step.note;
+    if (Number.isSafeInteger(problem_id) && Number.isSafeInteger(solution_id)) {
+      bindDiscussion(card, fragment.querySelector(".discussion"), problem_id, solution_id, index);
+    } else {
+      card.disabled = true;
+      card.querySelector(".toggle").remove();
+    }
+    stepsEl.append(fragment);
+  });
+}
+
+function clearResults() {
+  disambigEl.replaceChildren();
+  stepsEl.replaceChildren();
+  solveStatus.textContent = "";
+  requestError.textContent = "";
+  storageWarning.textContent = "";
+}
+
+function resetResults() {
+  symbolContext = {};
+  clearResults();
+  updateLink();
+}
+
+function showResult(result) {
+  newEntryOnKeypad = true;
+  if (result.status === "needs_disambiguation") {
+    solveStatus.textContent = "Choose a meaning for each symbol.";
+    renderDisambiguation(result.candidates);
+    return;
+  }
+  const labels = {
+    verified: "Verified",
+    numerical_only: "Numerical check only",
+    unverified: "Unverified",
+  };
+  const meanings = [];
+  for (const [symbol, entry] of Object.entries(symbolContext)) {
+    const meaning = typeof entry === "string" ? entry : entry?.meaning;
+    if (meaning) meanings.push(symbol + " — " + meaning.replaceAll("_", " "));
+  }
+  solveStatus.textContent = [
+    labels[result.verification_status] || "Unverified", ...meanings, ...result.error_notes,
+  ].join(" · ");
+  storageWarning.textContent = result.storage_warning || "";
+  renderSteps(result);
+}
+
+async function restoreProblem() {
+  const params = new URLSearchParams(location.search);
+  const id = Number(params.get("problem_id"));
+  if (!Number.isSafeInteger(id) || id < 1) return;
+
+  solveBtn.disabled = true;
+  solveStatus.textContent = "Loading saved solution…";
+  try {
+    const problem = await request("/problems/" + id + "?include_solution=true");
+    // The user may have started a new expression while the request was in flight.
+    if (new URLSearchParams(location.search).get("problem_id") !== String(id)) return;
+    mf.setValue(problem.raw_latex, { silenceNotifications: true });
+    domainEl.value = problem.domain;
+    symbolContext = problem.symbol_context || {};
+    if (!problem.solution) {
+      solveStatus.textContent = "No saved solution yet. Select Solve to begin.";
+      return;
+    }
+    showResult(problem.solution);
+    if (params.has("linked_step_index")) {
+      const index = Number(params.get("linked_step_index"));
+      if (Number.isSafeInteger(index)) stepsEl.children[index]?.querySelector(".step-card").click();
+    }
+  } catch (error) {
+    solveStatus.textContent = "";
+    requestError.textContent = "Could not reload the saved problem. " + error.message;
+  } finally {
+    solveBtn.disabled = false;
+  }
+}
+
+async function solveExpression() {
+  const latex = mf.getValue("latex");
+  const domain = domainEl.value;
+  if (solveBtn.disabled) return;
+  if (!latex.trim()) {
+    requestError.textContent = "Enter an expression before solving.";
+    return;
+  }
+  if (latex.includes("$") || latex.includes("\x00")) {
+    requestError.textContent = "Enter raw LaTeX without dollar delimiters.";
+    return;
+  }
+  solveBtn.disabled = true;
+  clearResults();
+  solveStatus.textContent = "Solving…";
+  try {
+    const result = await request("/solve", { latex, domain, symbol_context: symbolContext });
+    if (latex !== mf.getValue("latex") || domain !== domainEl.value) return;
+    updateLink(result.problem_id);
+    showResult(result);
+  } catch (error) {
+    if (latex !== mf.getValue("latex") || domain !== domainEl.value) return;
+    solveStatus.textContent = "";
+    requestError.textContent = "Could not solve. " + error.message;
+  } finally {
+    solveBtn.disabled = false;
+  }
+}
+
+mf.addEventListener("input", () => {
+  newEntryOnKeypad = false;
+  resetResults();
+});
+// Explicit edits keep the cursor position for the next keypad insertion.
+mf.addEventListener("pointerdown", () => { newEntryOnKeypad = false; });
+mf.addEventListener("keydown", () => { newEntryOnKeypad = false; });
+domainEl.addEventListener("change", resetResults);
+solveBtn.addEventListener("click", solveExpression);
+
+renderKeypad();
+restoreProblem();

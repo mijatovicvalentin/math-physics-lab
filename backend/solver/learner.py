@@ -1,12 +1,10 @@
 """Store independently checked solutions and retrieve them by domain and symbol overlap."""
 
 from collections.abc import Iterable, Mapping
-
-import sympy as sp
-from psycopg.types.json import Jsonb
+from contextlib import nullcontext
 
 from .. import db
-from .engine import _parse
+from . import parser
 from .verifier import verify
 
 
@@ -20,13 +18,7 @@ def _symbols(names: Iterable[str]) -> list[str]:
     return sorted({name.strip() for name in names if name.strip()})
 
 
-def _ast(expr):
-    if expr.is_Atom:
-        return {"type": expr.func.__name__, "value": str(expr)}
-    return {"type": expr.func.__name__, "args": [_ast(arg) for arg in expr.args]}
-
-
-def learn(record: Mapping, *, allow_numerical_only: bool = False) -> dict:
+def learn(record: Mapping, *, allow_numerical_only: bool = False, conn=None) -> dict:
     """Save a merged problem, engine result and verification report in one transaction.
 
     An API problem's id (or problem_id) links a solution to an existing problem.
@@ -42,67 +34,22 @@ def learn(record: Mapping, *, allow_numerical_only: bool = False) -> dict:
     if report["verification_status"] != status:
         raise ValueError("Candidate failed independent verification.")
 
-    task = _parse(latex)
-    ast = record.get("normalized_ast")
-    symbols = record.get("symbols_found")
-    if symbols is None:
-        # Bound variables matter for search. SymPy represents limit directions as symbols too.
-        symbols = [sp.latex(s) for s in task.atoms(sp.Symbol) if s.name not in {"+", "-", "+-"}]
-    options = {k: record[k] for k in ("at", "bracket") if record.get(k) is not None}
-    problem_id = record.get("problem_id", record.get("id"))
-    problem = {
-        "id": problem_id,
-        "domain": record["domain"],
-        "latex": latex,
-        "ast": Jsonb(_ast(task) if ast is None else ast),
-        "context": Jsonb(context),
-        "symbols": _symbols(symbols),
-    }
+    data = dict(record)
+    if data.get("normalized_ast") is None or data.get("symbols_found") is None:
+        task = parser.parse(latex)
+        if data.get("normalized_ast") is None:
+            data["normalized_ast"] = parser.normalized_ast(task)
+        if data.get("symbols_found") is None:
+            data["symbols_found"] = parser.symbols_found(task)
+    data["symbols_found"] = _symbols(data["symbols_found"])
 
-    with db.connect() as conn:
-        if problem_id is None:
-            problem["title"] = record["title"]
-            row = conn.execute(
-                """
-                INSERT INTO problems (title, domain, latex, normalized_ast, symbol_context, symbols_found)
-                VALUES (%(title)s, %(domain)s, %(latex)s, %(ast)s, %(context)s, %(symbols)s)
-                RETURNING id
-                """,
-                problem,
-            ).fetchone()
-            problem_id = row["id"]
-        else:
-            # Never change the meaning of an already stored solution.
-            row = conn.execute(
-                """
-                UPDATE problems
-                SET normalized_ast = %(ast)s, symbol_context = %(context)s, symbols_found = %(symbols)s
-                WHERE id = %(id)s AND domain = %(domain)s AND latex = %(latex)s
-                  AND (
-                      (normalized_ast IS NULL AND symbol_context = '{}' AND symbols_found = '{}')
-                      OR (normalized_ast = %(ast)s AND symbol_context = %(context)s
-                          AND symbols_found = %(symbols)s::text[])
-                  )
-                RETURNING id
-                """,
-                problem,
-            ).fetchone()
-            if row is None:
-                raise ValueError("Problem or normalized metadata does not match the stored record.")
-
-        return conn.execute(
-            """
-            INSERT INTO solutions
-                (problem_id, solver_engine, solver_options, status, final_latex,
-                 steps_json, verification_status)
-            VALUES (%s, %s, %s, %s, %s, %s, %s)
-            RETURNING problem_id, id AS solution_id, verification_status
-            """,
-            (
-                problem_id, record.get("solver_engine"), Jsonb(options), record.get("status"),
-                record["final_latex"], Jsonb(record.get("steps_json", [])), status,
-            ),
-        ).fetchone()
+    with (db.connect() if conn is None else nullcontext(conn)) as tx:
+        saved = db.save_solution(tx, data)
+        tx.execute(
+            "UPDATE solutions SET is_reusable = TRUE WHERE id = %s",
+            (saved["solution_id"],),
+        )
+        return saved
 
 
 def find_similar(
@@ -125,7 +72,7 @@ def find_similar(
             FROM problems AS p
             JOIN solutions AS s ON s.problem_id = p.id
             WHERE p.domain = %(domain)s AND p.symbols_found && %(symbols)s::text[]
-              AND s.verification_status = ANY(%(allowed)s::text[])
+              AND s.is_reusable AND s.verification_status = ANY(%(allowed)s::text[])
             ORDER BY overlap DESC, cardinality(p.symbols_found), s.id DESC
             LIMIT %(limit)s
             """,
