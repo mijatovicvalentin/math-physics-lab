@@ -13,6 +13,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, computed_fiel
 from starlette.config import Config
 
 from . import db
+from .limits import RequestLimits
 from .solver import disambiguator, engine, learner, parser, verifier
 from .solver.physics_preprocessor import PhysicsNotation
 
@@ -45,6 +46,11 @@ def configure_cors(application: FastAPI) -> None:
 
 
 app = FastAPI(lifespan=lifespan, debug=False)
+app.add_middleware(
+    RequestLimits,
+    max_bytes=int(os.getenv("MAX_REQUEST_BYTES", "65536")),
+    solves_per_minute=int(os.getenv("SOLVE_RATE_LIMIT_PER_MINUTE", "60")),
+)
 configure_cors(app)
 
 
