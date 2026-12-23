@@ -1,0 +1,4 @@
+-r requirements.txt
+anyio==4.16.0
+httpx==0.29.0
+pytest==9.2.0

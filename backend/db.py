@@ -46,13 +46,17 @@ def fetch_problem(problem_id: int) -> DictRow | None:
 
 def problem_for_solution(conn, problem_id: int, *, lock: bool = False) -> DictRow | None:
     # Serialize concurrent auto-solve requests before checking for an existing row.
-    query = """
-        SELECT id, title, domain, latex AS raw_latex, symbol_context
-        FROM problems WHERE id = %s
-    """
     if lock:
-        query += " FOR UPDATE"
-    return conn.execute(query, (problem_id,)).fetchone()
+        return conn.execute(
+            """SELECT id, title, domain, latex AS raw_latex, symbol_context, normalized_ast
+               FROM problems WHERE id = %s FOR UPDATE""",
+            (problem_id,),
+        ).fetchone()
+    return conn.execute(
+        """SELECT id, title, domain, latex AS raw_latex, symbol_context, normalized_ast
+           FROM problems WHERE id = %s""",
+        (problem_id,),
+    ).fetchone()
 
 
 def latest_solution(conn, problem_id: int, *, solution_id: int | None = None) -> DictRow | None:
