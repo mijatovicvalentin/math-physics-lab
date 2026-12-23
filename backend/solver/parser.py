@@ -1,19 +1,20 @@
 """Parse raw LaTeX into a SymPy task and derive its searchable metadata."""
 
 import re
+from dataclasses import asdict
 
 import sympy as sp
 from lark import Tree
 from lark.exceptions import LarkError
 from sympy.parsing.latex import LaTeXParsingError, parse_latex
 
+from .physics_preprocessor import PhysicsNotation, preprocess_physics
+
 
 _HIGHER_DERIVATIVE = re.compile(r"\\frac\{d\^([1-9]|\{[1-9]\d*\})\}\{d\s*([a-zA-Z])\^\1\}")
 
 
 def _parse_latex(latex: str) -> sp.Basic:
-    if not latex.strip() or "$" in latex:
-        raise ValueError("Expected a raw LaTeX body")
     text = re.sub(r"\\(?:left|right)\b", "", latex.strip())
     # Lark treats e as a variable and lacks a token for the constant pi.
     text = re.sub(r"\\pi\b", r"\\mathit{pi}", text)
@@ -36,20 +37,26 @@ def _parse_latex(latex: str) -> sp.Basic:
     return task
 
 
-def parse(latex: str) -> sp.Basic:
+def parse(latex: str) -> sp.Basic | PhysicsNotation:
+    """Keep unsupported physics notation separate from executable SymPy tasks."""
     try:
-        return _parse_latex(latex)
+        notation = preprocess_physics(latex)
+        return notation if notation is not None else _parse_latex(latex)
     except (LarkError, LaTeXParsingError, ArithmeticError, TypeError, ValueError,
             NotImplementedError, sp.PolynomialError) as exc:
         raise ValueError("The LaTeX could not be parsed unambiguously.") from exc
 
 
-def symbols_found(task: sp.Basic) -> list[str]:
+def symbols_found(task: sp.Basic | PhysicsNotation) -> list[str]:
     """Include bound variables and exclude SymPy's limit direction markers."""
+    if isinstance(task, PhysicsNotation):
+        return task.symbols_found.copy()
     return sorted({sp.latex(s) for s in task.atoms(sp.Symbol) if s.name not in {"+", "-", "+-"}})
 
 
-def normalized_ast(expr: sp.Basic) -> dict:
+def normalized_ast(expr: sp.Basic | PhysicsNotation) -> dict:
+    if isinstance(expr, PhysicsNotation):
+        return {"type": "PhysicsNotation", **asdict(expr)}
     if expr.is_Atom:
         return {"type": expr.func.__name__, "value": str(expr)}
     return {"type": expr.func.__name__, "args": [normalized_ast(arg) for arg in expr.args]}

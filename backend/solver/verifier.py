@@ -11,23 +11,23 @@ from sympy.core.evalf import PrecisionExhausted
 from sympy.core.function import AppliedUndef
 
 from .parser import parse
+from .physics_preprocessor import PhysicsNotation, preprocess_physics
 
 
 _UNITS = pint.UnitRegistry()
 _UNIT_NAMES = frozenset(dir(_UNITS))
-_QUANTUM = re.compile(
-    r"\\(?:langle|rangle|bra|ket|braket|hat|widehat|psi|hbar|dagger)\b|[⟨⟩ψ]|<[^>]*\||\|[^<]*>",
-    re.IGNORECASE,
-)
 _POINTS = (sp.Rational(2, 7), sp.Rational(5, 4), sp.Rational(19, 7), sp.Rational(-7, 5))
 
 
 def _read(source):
+    if isinstance(source, PhysicsNotation):
+        raise ValueError(source.parse_warning)
     text = sp.latex(source) if isinstance(source, sp.Basic) else source
     if not isinstance(text, str) or not text.strip() or "$" in text:
         raise ValueError("Missing or invalid raw LaTeX.")
-    if _QUANTUM.search(text):
-        raise ValueError("Quantum and bra-ket expressions require manual review.")
+    notation = preprocess_physics(text)
+    if notation is not None:
+        raise ValueError(notation.parse_warning)
     # Lark can otherwise turn prose into a product of single-letter variables.
     if isinstance(source, str) and re.search(r"(?<![\\A-Za-z])[A-Za-z]{3,}", text):
         raise ValueError("Unrecognized text in the LaTeX expression.")

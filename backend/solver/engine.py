@@ -9,6 +9,7 @@ from scipy import differentiate, integrate, interpolate, optimize
 from sympy.core.function import AppliedUndef
 
 from .parser import parse
+from .physics_preprocessor import PhysicsNotation
 
 
 _OPERATIONS = {
@@ -108,7 +109,7 @@ def _numerical(task, at, bracket):
 
 
 def solve(
-    raw_latex: str | sp.Basic,
+    raw_latex: str | sp.Basic | PhysicsNotation,
     *,
     at: float | None = None,
     bracket: tuple[float, float] | None = None,
@@ -137,6 +138,9 @@ def solve(
         task = parse(raw_latex) if isinstance(raw_latex, str) else raw_latex
     except _FAILURES:
         return review("The LaTeX could not be parsed unambiguously.")
+    if isinstance(task, PhysicsNotation):
+        engine = "unparsed"
+        return review(task.parse_warning)
     if type(task) not in _OPERATIONS or task.has(AppliedUndef, sp.nan, sp.zoo):
         return review("Unsupported operation or undefined function.")
     if isinstance(task, sp.Equality) and len(task.free_symbols) != 1:
