@@ -69,6 +69,12 @@ const solveStatus = document.getElementById("solve-status");
 const requestError = document.getElementById("request-error");
 const storageWarning = document.getElementById("storage-warning");
 const stepTemplate = document.getElementById("step-template");
+const matchTemplate = document.getElementById("match-template");
+const similarList = document.getElementById("similar-list");
+const similarStatus = document.getElementById("similar-status");
+const similarError = document.getElementById("similar-error");
+const similarPrompt = similarStatus.textContent;
+let viewVersion = 0;
 
 async function request(path, data) {
   let response;
@@ -92,9 +98,10 @@ async function request(path, data) {
 }
 
 // Only row identifiers go in the page URL. Reload the math and comments from the API.
-function updateLink(problemId, stepIndex) {
+function updateLink(problemId, solutionId, stepIndex) {
   const url = new URL(location.href);
-  for (const [key, value] of [["problem_id", problemId], ["linked_step_index", stepIndex]]) {
+  const ids = { problem_id: problemId, solution_id: solutionId, linked_step_index: stepIndex };
+  for (const [key, value] of Object.entries(ids)) {
     if (Number.isSafeInteger(value)) url.searchParams.set(key, value);
     else url.searchParams.delete(key);
   }
@@ -150,7 +157,7 @@ function bindDiscussion(card, panel, problemId, solutionId, index) {
     panel.hidden = !panel.hidden;
     card.setAttribute("aria-expanded", String(!panel.hidden));
     card.querySelector(".toggle").textContent = panel.hidden ? "Discuss" : "Hide discussion";
-    updateLink(problemId, panel.hidden ? undefined : index);
+    updateLink(problemId, solutionId, panel.hidden ? undefined : index);
     if (panel.hidden || input.readOnly) return;
 
     setBusy(true);
@@ -181,7 +188,7 @@ function bindDiscussion(card, panel, problemId, solutionId, index) {
       list.append(commentItem(comment));
       input.value = "";
       message.textContent = "Comment posted.";
-      if (panel.isConnected && !panel.hidden) updateLink(problemId, index);
+      if (panel.isConnected && !panel.hidden) updateLink(problemId, solutionId, index);
     } catch (error) {
       message.textContent = "";
       errorBanner.textContent = "Could not post comment. " + error.message;
@@ -209,6 +216,10 @@ function renderSteps({ steps_json, problem_id, solution_id }) {
 }
 
 function clearResults() {
+  viewVersion++;
+  similarList.replaceChildren();
+  similarStatus.textContent = similarPrompt;
+  similarError.textContent = "";
   disambigEl.replaceChildren();
   stepsEl.replaceChildren();
   solveStatus.textContent = "";
@@ -222,8 +233,50 @@ function resetResults() {
   updateLink();
 }
 
+function matchButton(match) {
+  const fragment = document.importNode(matchTemplate.content, true);
+  const button = fragment.querySelector("button");
+  button.querySelector("strong").textContent = match.title;
+  button.querySelector("math-field").value = match.raw_latex;
+  button.querySelector("small").textContent = match.overlap === 1
+    ? "1 shared symbol" : match.overlap + " shared symbols";
+  button.addEventListener("click", () => {
+    clearResults();
+    showSaved(match);
+    mf.scrollIntoView({ block: "nearest" });
+  });
+  return fragment;
+}
+
+async function loadSimilar(result) {
+  if (result.storage_warning) {
+    similarStatus.textContent = "The verified library is unavailable.";
+    return;
+  }
+  if (!result.symbols_found.length) {
+    similarStatus.textContent = "This expression has no symbols to match.";
+    return;
+  }
+  const version = viewVersion;
+  const params = new URLSearchParams({ domain: domainEl.value, limit: 5 });
+  params.set("exclude_problem_id", result.problem_id);
+  for (const symbol of result.symbols_found) params.append("symbols", symbol);
+  similarStatus.textContent = "Finding verified problems…";
+  try {
+    const matches = await request("/problems/similar?" + params);
+    if (version !== viewVersion) return;
+    similarStatus.textContent = matches.length ? "" : "No verified matches in this domain yet.";
+    similarList.replaceChildren(...matches.map(matchButton));
+  } catch (error) {
+    if (version !== viewVersion) return;
+    similarStatus.textContent = "";
+    similarError.textContent = "Could not load similar problems. " + error.message;
+  }
+}
+
 function showResult(result) {
   newEntryOnKeypad = true;
+  updateLink(result.problem_id, result.solution_id);
   if (result.status === "needs_disambiguation") {
     solveStatus.textContent = "Choose a meaning for each symbol.";
     renderDisambiguation(result.candidates);
@@ -244,6 +297,17 @@ function showResult(result) {
   ].join(" · ");
   storageWarning.textContent = result.storage_warning || "";
   renderSteps(result);
+  loadSimilar(result);
+}
+
+function showSaved(problem) {
+  // Library matches carry their verified steps directly; problem details nest them.
+  const { solution = problem } = problem;
+  mf.setValue(problem.raw_latex, { silenceNotifications: true });
+  domainEl.value = problem.domain;
+  symbolContext = problem.symbol_context || {};
+  if (solution) showResult(solution);
+  else solveStatus.textContent = "No saved solution yet. Select Solve to begin.";
 }
 
 async function restoreProblem() {
@@ -251,25 +315,23 @@ async function restoreProblem() {
   const id = Number(params.get("problem_id"));
   if (!Number.isSafeInteger(id) || id < 1) return;
 
+  const query = new URLSearchParams({ include_solution: true });
+  const solutionId = Number(params.get("solution_id"));
+  if (Number.isSafeInteger(solutionId) && solutionId > 0) query.set("solution_id", solutionId);
+  const version = viewVersion;
   solveBtn.disabled = true;
   solveStatus.textContent = "Loading saved solution…";
   try {
-    const problem = await request("/problems/" + id + "?include_solution=true");
+    const problem = await request("/problems/" + id + "?" + query);
     // The user may have started a new expression while the request was in flight.
-    if (new URLSearchParams(location.search).get("problem_id") !== String(id)) return;
-    mf.setValue(problem.raw_latex, { silenceNotifications: true });
-    domainEl.value = problem.domain;
-    symbolContext = problem.symbol_context || {};
-    if (!problem.solution) {
-      solveStatus.textContent = "No saved solution yet. Select Solve to begin.";
-      return;
-    }
-    showResult(problem.solution);
+    if (version !== viewVersion) return;
+    showSaved(problem);
     if (params.has("linked_step_index")) {
       const index = Number(params.get("linked_step_index"));
       if (Number.isSafeInteger(index)) stepsEl.children[index]?.querySelector(".step-card").click();
     }
   } catch (error) {
+    if (version !== viewVersion) return;
     solveStatus.textContent = "";
     requestError.textContent = "Could not reload the saved problem. " + error.message;
   } finally {
@@ -295,7 +357,6 @@ async function solveExpression() {
   try {
     const result = await request("/solve", { latex, domain, symbol_context: symbolContext });
     if (latex !== mf.getValue("latex") || domain !== domainEl.value) return;
-    updateLink(result.problem_id);
     showResult(result);
   } catch (error) {
     if (latex !== mf.getValue("latex") || domain !== domainEl.value) return;

@@ -4,7 +4,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import FastAPI, HTTPException, status
+from fastapi import FastAPI, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
@@ -78,6 +78,7 @@ class Ambiguity(BaseModel):
 class Solution(BaseModel):
     problem_id: int | None
     solution_id: int | None
+    symbols_found: list[str]
     storage_warning: str | None = None
     solver_engine: str | None
     status: str | None
@@ -85,6 +86,17 @@ class Solution(BaseModel):
     steps_json: list[dict]
     verification_status: str
     error_notes: list[str]
+
+
+class SimilarProblem(Solution):
+    problem_id: int
+    solution_id: int
+    title: str
+    domain: str
+    raw_latex: RawLatex
+    symbol_context: SymbolContext
+    verification_status: Literal["verified"]
+    overlap: int
 
 
 class ProblemDetails(Problem):
@@ -155,7 +167,7 @@ def _solve(problem: dict, conn=None) -> dict:
             "solution_id": None,
             "storage_warning": f"Result not saved. {exc} Discussions are unavailable.",
         }
-    return {**result, **report, **saved}
+    return {**result, **report, **saved, "symbols_found": symbols}
 
 
 @app.post("/solve", response_model=Solution | Ambiguity, response_model_exclude_unset=True)
@@ -167,15 +179,31 @@ def solve(request: SolveRequest):
     })
 
 
+@app.get("/problems/similar", response_model=list[SimilarProblem], response_model_exclude_unset=True)
+def similar_problems(
+    domain: Annotated[str, Query(pattern=r"\S")],
+    symbols: Annotated[list[str], Query(description="Repeat for each name in symbols_found.")],
+    exclude_problem_id: int | None = None,
+    limit: Annotated[int, Query(ge=1, le=50)] = 10,
+):
+    """Return verified library solutions ranked by shared symbols in the same domain."""
+    names = [name for group in symbols for name in group.split(",")]
+    return learner.find_similar(domain, names, exclude_problem_id=exclude_problem_id, limit=limit)
+
+
 @app.get("/problems/{id}", response_model=ProblemDetails, response_model_exclude_unset=True)
-def get_problem(id: int, include_solution: bool = False, auto_solve: bool = False):
+def get_problem(
+    id: int, include_solution: bool = False, auto_solve: bool = False, solution_id: int | None = None,
+):
     """Optionally fetch the latest attempt, solving only if requested and absent."""
     with db.connect() as conn:
         problem = db.problem_for_solution(conn, id, lock=auto_solve)
         if problem is None:
             raise HTTPException(status_code=404, detail="Problem not found")
-        if include_solution or auto_solve:
-            solution = db.latest_solution(conn, id)
+        if include_solution or auto_solve or solution_id is not None:
+            solution = db.latest_solution(conn, id, solution_id=solution_id)
+            if solution is None and solution_id is not None:
+                raise HTTPException(status_code=404, detail="Solution not found for this problem")
             if solution is None and auto_solve:
                 solution = _solve(problem, conn)
             problem["solution"] = solution

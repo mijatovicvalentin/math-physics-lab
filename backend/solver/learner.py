@@ -53,7 +53,8 @@ def learn(record: Mapping, *, allow_numerical_only: bool = False, conn=None) -> 
 
 
 def find_similar(
-    domain: str, symbols: Iterable[str], *, allow_numerical_only: bool = False, limit: int = 10
+    domain: str, symbols: Iterable[str], *, allow_numerical_only: bool = False, limit: int = 10,
+    exclude_problem_id: int | None = None,
 ) -> list[dict]:
     """Rank same-domain solutions by shared symbols, preferring fewer extra symbols."""
     names = _symbols(symbols)
@@ -66,18 +67,20 @@ def find_similar(
                    p.normalized_ast, p.symbol_context, p.symbols_found,
                    s.id AS solution_id, s.solver_engine, s.status, s.final_latex,
                    s.solver_options -> 'at' AS "at", s.solver_options -> 'bracket' AS bracket,
-                   s.steps_json, s.verification_status,
+                   s.steps_json, s.verification_status, s.error_notes,
                    (SELECT count(*) FROM unnest(p.symbols_found) AS sym
                     WHERE sym = ANY(%(symbols)s::text[])) AS overlap
             FROM problems AS p
             JOIN solutions AS s ON s.problem_id = p.id
             WHERE p.domain = %(domain)s AND p.symbols_found && %(symbols)s::text[]
+              AND p.id IS DISTINCT FROM %(exclude_problem_id)s
               AND s.is_reusable AND s.verification_status = ANY(%(allowed)s::text[])
             ORDER BY overlap DESC, cardinality(p.symbols_found), s.id DESC
             LIMIT %(limit)s
             """,
             {
                 "domain": domain, "symbols": names, "limit": limit,
+                "exclude_problem_id": exclude_problem_id,
                 "allowed": _allowed(allow_numerical_only),
             },
         ).fetchall()

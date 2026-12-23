@@ -55,16 +55,19 @@ def problem_for_solution(conn, problem_id: int, *, lock: bool = False) -> DictRo
     return conn.execute(query, (problem_id,)).fetchone()
 
 
-def latest_solution(conn, problem_id: int) -> DictRow | None:
+def latest_solution(conn, problem_id: int, *, solution_id: int | None = None) -> DictRow | None:
+    """Restore a selected attempt, defaulting to the most recent one."""
     return conn.execute(
         """
-        SELECT id AS solution_id, problem_id, solver_engine, status,
+        SELECT s.id AS solution_id, s.problem_id, p.symbols_found, solver_engine, status,
                COALESCE(final_latex, '') AS final_latex, steps_json,
                verification_status, error_notes
-        FROM solutions WHERE problem_id = %s
-        ORDER BY id DESC LIMIT 1
+        FROM solutions AS s JOIN problems AS p ON p.id = s.problem_id
+        WHERE s.problem_id = %(problem_id)s
+          AND (%(solution_id)s::bigint IS NULL OR s.id = %(solution_id)s)
+        ORDER BY s.id DESC LIMIT 1
         """,
-        (problem_id,),
+        {"problem_id": problem_id, "solution_id": solution_id},
     ).fetchone()
 
 
