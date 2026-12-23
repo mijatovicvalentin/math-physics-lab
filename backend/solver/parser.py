@@ -12,6 +12,13 @@ from .physics_preprocessor import PhysicsNotation, preprocess_physics
 
 
 _HIGHER_DERIVATIVE = re.compile(r"\\frac\{d\^([1-9]|\{[1-9]\d*\})\}\{d\s*([a-zA-Z])\^\1\}")
+_LATEX_TOKEN = re.compile(r"\\[A-Za-z]+|\\.|\d+|[^\s]")
+_SPACING = {r"\,", r"\!", r"\;", r"\:", r"\ ", r"\quad", r"\qquad", r"\left", r"\right"}
+
+
+def canonical_latex(latex: str) -> tuple[str, ...]:
+    """Ignore presentation spacing without joining control words or separate numbers."""
+    return tuple(token for token in _LATEX_TOKEN.findall(latex) if token not in _SPACING)
 
 
 def _parse_latex(latex: str) -> sp.Basic:

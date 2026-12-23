@@ -65,3 +65,35 @@ async def test_similar_only_includes_verified_library_rows(client, database):
     assert all(row["domain"] == domain and row["verification_status"] == "verified"
                for row in matches)
     assert (await client.get("/problems/similar?domain=lookup&symbols=q")).json() == []
+
+
+async def test_flux_note_survives_reload_and_review_is_excluded(client, database):
+    latex = r"\oint \vec{E} \cdot d\vec{A}"
+    response = await client.post("/solve", json={"domain": "physics", "latex": latex})
+    assert response.status_code == 200
+    flux = response.json()
+    assert flux["verification_status"] == "unverified"
+    assert flux["error_note"] == flux["physics_metadata"]["parse_warning"]
+    assert "Vector calculus" in flux["error_note"]
+    saved = await client.get(f"/problems/{flux['problem_id']}?include_solution=true")
+    assert saved.json()["raw_latex"] == latex
+    assert saved.json()["solution"] == flux
+
+    matches = await client.get("/problems/similar", params={
+        "domain": "physics", "symbols": flux["symbols_found"],
+    })
+    assert matches.status_code == 200
+    assert matches.json() == []
+
+
+async def test_similar_rejects_nonverified_results_from_provider(client, monkeypatch):
+    from backend.solver import learner
+
+    def mixed_results(domain, symbols, *, allow_numerical_only, **kwargs):
+        assert allow_numerical_only is False
+        return [{"verification_status": "unverified"}, {"verification_status": "numerical_only"}, {}]
+
+    monkeypatch.setattr(learner, "find_similar", mixed_results)
+    response = await client.get("/problems/similar?domain=math&symbols=x&allow_numerical_only=true")
+    assert response.status_code == 200
+    assert response.json() == []

@@ -31,6 +31,27 @@
     .primary { color: white; background: #215ab1; border-color: #215ab1; font-weight: 600; padding-inline: 1.4rem; }
     .primary:disabled { opacity: .55; }
     .actions { margin-top: 1.25rem; }
+    .assumptions:not(:empty) { display: grid; gap: .75rem; margin: 1rem 0; }
+    .assumptions h2 { font-size: 1rem; margin: 0; }
+    .assumption-row, .unit-form, .reply-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+    .assumption-row, .reply-actions { font-size: .9rem; }
+    .assumption-row math-field { background: transparent; border: 0; font-size: 1.1rem; }
+    .assumption-row button { border-radius: 2rem; }
+    .assumption-row button[aria-pressed="true"] { color: white; background: #194f9d; border-color: #194f9d; }
+    .unit-form input { width: 7rem; font: inherit; border: 1px solid #c8d2df; border-radius: 8px; padding: .4rem; }
+    .unit-form button:disabled { color: #677489; }
+    .comparison:not(:empty) { padding: .8rem 1rem; background: #eef5ff; border-radius: 8px; overflow-wrap: anywhere; }
+    .comparison p { margin: .25rem 0 0; font-size: .925rem; }
+    .comparison strong { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; }
+    .comparison math-field { border: 0; background: transparent; max-width: 100%; }
+    .change-label, .reply-tag, .comparison .highlight { font-weight: 650; color: #754304; background: #ffedc5; border-radius: 6px; padding: .2rem .5rem; }
+    .change-label, .reply-tag { font-size: .8rem; }
+    .reply-tag { display: inline-block; margin-bottom: .35rem; background: #e6eefb; color: #194f9d; }
+    .reply-actions { justify-content: space-between; }
+    .reply-actions select { max-width: 100%; }
+    .previous-step { display: block; border-top: 1px solid #dfe6ee; margin-top: .6rem; padding-top: .5rem; color: #50627a; font-size: .9rem; }
+    .step.changed { border-left: 4px solid #c68115; }
+    .verification-badge.changed { outline: 2px solid #c68115; outline-offset: 2px; }
     .step { border: 1px solid #c8d2df; border-radius: 10px; margin: .75rem 0; }
     .step-card { display: block; width: 100%; text-align: left; padding: 1rem; border: none; }
     /* Keep clicks on the card even over MathLive's internal controls. */
@@ -86,7 +107,8 @@
       <p id="request-error" class="error-banner" role="alert"></p>
       <p id="solve-status" role="status"></p>
       <p id="storage-warning" class="storage-warning" role="status"></p>
-      <div id="disambiguation" class="chips"></div>
+      <section id="disambiguation" class="assumptions" aria-label="Symbol assumptions"></section>
+      <div id="comparison" class="comparison" role="status"></div>
       <div id="steps"></div>
     </main>
     <aside class="similar" aria-labelledby="similar-heading">
@@ -124,12 +146,22 @@
         <p class="thread-status" role="status"></p>
         <form>
           <label>Add a comment<textarea rows="2" required></textarea></label>
-          <button class="primary" type="submit">Post comment</button>
+          <div class="reply-actions">
+            <label>Tag
+              <select name="tag">
+                <option value="">General comment</option>
+                <option value="assumption_challenge">Assumption challenge</option>
+                <option value="unit_domain_note">Unit or domain note</option>
+                <option value="alternative_derivation">Alternative derivation</option>
+              </select>
+            </label>
+            <button class="primary" type="submit">Post comment</button>
+          </div>
         </form>
       </section>
     </article>
   </template>
 
-  <script type="module" src="./app.js?v=6"></script>
+  <script type="module" src="./app.js?v=7"></script>
 </body>
 </html>

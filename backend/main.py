@@ -123,6 +123,13 @@ class Solution(BaseModel):
     def error_note(self) -> str | None:
         return "\n".join(self.error_notes) or None
 
+    @computed_field
+    @property
+    def assumption_choices(self) -> dict[str, list[str]]:
+        if self.solver_engine == "unparsed":
+            return {}
+        return disambiguator.disambiguate(self.symbols_found)
+
 
 class SimilarProblem(Solution):
     problem_id: int
@@ -148,6 +155,7 @@ class DiscussionCreate(BaseModel):
 
     solution_id: int
     linked_step_index: StepIndex
+    tag: Literal["assumption_challenge", "unit_domain_note", "alternative_derivation"] | None = None
     body: str = Field(min_length=1, pattern=r"^[^\x00]+$")
 
 
@@ -164,7 +172,15 @@ def health():
 
 @app.post("/problems", response_model=Problem, status_code=status.HTTP_201_CREATED)
 def create_problem(problem: ProblemCreate):
-    return db.insert_problem(problem.title, problem.domain, problem.raw_latex)
+    try:
+        task = parser.parse(problem.raw_latex)
+    except ValueError:
+        # Raw drafts are allowed even when the solver cannot parse them.
+        return db.insert_problem(problem.title, problem.domain, problem.raw_latex)
+    return db.insert_problem(
+        problem.title, problem.domain, problem.raw_latex,
+        ast=parser.normalized_ast(task), symbols=parser.symbols_found(task),
+    )
 
 
 def _solve(problem: dict, conn=None) -> dict:
@@ -272,5 +288,6 @@ def post_discussion(problem_id: int, discussion: DiscussionCreate):
         if not db.step_exists(conn, problem_id, discussion.solution_id, discussion.linked_step_index):
             raise HTTPException(status_code=404, detail="Solution step not found")
         return db.insert_discussion(
-            conn, problem_id, discussion.solution_id, discussion.linked_step_index, discussion.body
+            conn, problem_id, discussion.solution_id, discussion.linked_step_index,
+            discussion.body, discussion.tag,
         )

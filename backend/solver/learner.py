@@ -22,7 +22,7 @@ def learn(record: Mapping, *, allow_numerical_only: bool = False, conn=None) -> 
     """Save a merged problem, engine result and verification report in one transaction.
 
     An API problem's id (or problem_id) links a solution to an existing problem.
-    Records without an id create a new problem.
+    Records without an id use the canonical thread for the same domain and assumptions.
     """
     status = record.get("verification_status")
     if status not in _allowed(allow_numerical_only):

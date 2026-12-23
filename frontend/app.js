@@ -1,4 +1,7 @@
 import "https://esm.sh/mathlive";
+import {
+  assumptionLabel, changeMeaning, changeUnit, compareSolutions, meaningOf, unitOf,
+} from "./assumptions.js";
 
 const KEYPAD_TABS = {
   "Calculus & Limits": [
@@ -32,6 +35,7 @@ const mf = document.getElementById("editor");
 const tabsEl = document.getElementById("tabs");
 const keypadEl = document.getElementById("keypad");
 const disambigEl = document.getElementById("disambiguation");
+const comparisonEl = document.getElementById("comparison");
 const stepsEl = document.getElementById("steps");
 
 let symbolContext = {};
@@ -109,23 +113,72 @@ function updateLink(problemId, solutionId, stepIndex) {
   if (url.href !== location.href) history.replaceState(null, "", url);
 }
 
-function renderDisambiguation(candidates) {
+function readOnlyMath(latex) {
+  const field = document.createElement("math-field");
+  field.setAttribute("read-only", "");
+  field.tabIndex = -1;
+  field.value = latex;
+  return field;
+}
+
+function renderDisambiguation(candidates, previous = null) {
+  if (!Object.keys(candidates).length) return;
+  if (previous) {
+    const heading = document.createElement("h2");
+    heading.textContent = "Assumptions";
+    disambigEl.append(heading);
+  }
   for (const [symbol, meanings] of Object.entries(candidates)) {
-    for (const meaning of meanings) {
+    const row = document.createElement("div");
+    row.className = "assumption-row";
+    row.setAttribute("role", "group");
+    row.setAttribute("aria-label", "Meaning of " + symbol);
+    row.append(readOnlyMath(symbol));
+    const current = meaningOf(symbolContext[symbol]);
+    const options = current && !meanings.includes(current) ? [current, ...meanings] : meanings;
+    for (const meaning of options) {
       const chip = document.createElement("button");
       chip.type = "button";
-      chip.textContent = symbol + " — " + meaning.replaceAll("_", " ");
-      chip.onclick = () => {
-        symbolContext[symbol] = meaning;
-        solveExpression();
-      };
-      disambigEl.append(chip);
+      chip.textContent = meaning.replaceAll("_", " ");
+      chip.disabled = current === meaning;
+      chip.setAttribute("aria-pressed", String(chip.disabled));
+      chip.onclick = () => solveExpression(changeMeaning(symbolContext, symbol, meaning), previous, symbol);
+      row.append(chip);
     }
+    if (previous) {
+      const form = document.createElement("form");
+      form.className = "unit-form";
+      const label = document.createElement("label");
+      const unit = document.createElement("input");
+      const original = unitOf(symbolContext, symbol);
+      unit.value = original;
+      unit.placeholder = "optional";
+      label.append("Unit ", unit);
+      const apply = document.createElement("button");
+      apply.textContent = "Apply unit";
+      apply.disabled = true;
+      unit.oninput = () => { apply.disabled = unit.value.trim() === original; };
+      form.onsubmit = event => {
+        event.preventDefault();
+        solveExpression(changeUnit(symbolContext, symbol, unit.value.trim()), previous, symbol);
+      };
+      form.append(label, apply);
+      row.append(form);
+    }
+    disambigEl.append(row);
   }
 }
 
 function commentItem(comment) {
   const item = document.createElement("li");
+  if (comment.tag) {
+    const tag = document.createElement("span");
+    tag.className = "reply-tag";
+    const options = stepTemplate.content.querySelector("select").options;
+    tag.textContent = Array.from(options).find(option => option.value === comment.tag)?.text
+      || comment.tag;
+    item.append(tag);
+  }
   const body = document.createElement("p");
   body.textContent = comment.body;
   const time = document.createElement("time");
@@ -143,6 +196,7 @@ function bindDiscussion(card, panel, problemId, solutionId, index) {
   const errorBanner = panel.querySelector(".error-banner");
   const form = panel.querySelector("form");
   const input = form.querySelector("textarea");
+  const tag = form.elements.tag;
   const post = form.querySelector("button");
   panel.id = "discussion-" + solutionId + "-" + index;
   panel.setAttribute("aria-label", "Step " + (index + 1) + " discussion");
@@ -150,6 +204,7 @@ function bindDiscussion(card, panel, problemId, solutionId, index) {
 
   function setBusy(busy) {
     input.readOnly = busy;
+    tag.disabled = busy;
     post.disabled = busy || !input.value.trim();
   }
 
@@ -185,9 +240,9 @@ function bindDiscussion(card, panel, problemId, solutionId, index) {
     errorBanner.textContent = "";
     message.textContent = "Posting…";
     try {
-      const comment = await request(path, { ...link, body });
+      const comment = await request(path, { ...link, body, tag: tag.value || null });
       list.append(commentItem(comment));
-      input.value = "";
+      form.reset();
       message.textContent = "Comment posted.";
       if (panel.isConnected && !panel.hidden) updateLink(problemId, solutionId, index);
     } catch (error) {
@@ -219,7 +274,32 @@ function renderVerification(card, verification) {
   card.querySelector(".verification-note").textContent = verification.note;
 }
 
-function renderSteps({ steps_json, problem_id, solution_id }, verification) {
+function renderComparison(previous, current, previousContext, symbol) {
+  const diff = compareSolutions(previous, current);
+  const heading = document.createElement("strong");
+  heading.append(readOnlyMath(symbol), assumptionLabel(previousContext, symbol),
+    " → ", assumptionLabel(symbolContext, symbol));
+  const status = document.createElement("p");
+  const before = verificationInfo(previous);
+  const after = verificationInfo(current);
+  if (diff.verificationChanged) {
+    status.className = "highlight";
+    status.textContent = "Verification changed from " + before.label + " to " + after.label + ".";
+  } else {
+    status.textContent = "Verification unchanged (" + after.label + ").";
+  }
+  if (diff.noteChanged) status.append(" Verification note changed.");
+  const summary = document.createElement("p");
+  const changed = diff.changes.flatMap((change, i) => change ? [change + " step " + (i + 1)] : []);
+  diff.removed.forEach((step, i) => {
+    changed.push("Removed step " + (current.steps_json.length + i + 1) + " · " + step.title);
+  });
+  summary.textContent = changed.length ? changed.join(" · ") : "Steps unchanged.";
+  comparisonEl.append(heading, status, summary);
+  return diff;
+}
+
+function renderSteps({ steps_json, problem_id, solution_id }, verification, previous, diff) {
   steps_json.forEach((step, index) => {
     const fragment = document.importNode(stepTemplate.content, true);
     const card = fragment.querySelector(".step-card");
@@ -231,6 +311,23 @@ function renderSteps({ steps_json, problem_id, solution_id }, verification) {
     // Review steps can repeat the verifier's explanation with a status prefix.
     const note = (step.note || "").replace(/^unverified\s*—\s*/i, "");
     if (note !== verification.note) card.querySelector(".note").textContent = note;
+    if (diff?.verificationChanged) card.querySelector(".verification-badge").classList.add("changed");
+    if (diff?.changes[index]) {
+      fragment.querySelector(".step").classList.add("changed");
+      const label = document.createElement("span");
+      label.className = "change-label";
+      label.textContent = diff.changes[index];
+      card.querySelector("strong").after(label);
+      const old = previous.steps_json[index];
+      if (old) {
+        const detail = document.createElement("span");
+        detail.className = "previous-step";
+        detail.append("Previously · " + old.title);
+        if (old.latex) detail.append(readOnlyMath(old.latex));
+        if (old.note) detail.append(old.note);
+        card.append(detail);
+      }
+    }
     if (Number.isSafeInteger(problem_id) && Number.isSafeInteger(solution_id)) {
       bindDiscussion(card, fragment.querySelector(".discussion"), problem_id, solution_id, index);
     } else {
@@ -247,6 +344,7 @@ function clearResults() {
   similarStatus.textContent = similarPrompt;
   similarError.textContent = "";
   disambigEl.replaceChildren();
+  comparisonEl.replaceChildren();
   stepsEl.replaceChildren();
   solveStatus.textContent = "";
   requestError.textContent = "";
@@ -302,7 +400,7 @@ async function loadSimilar(result) {
   }
 }
 
-function showResult(result) {
+function showResult(result, previous = null, previousContext = null, symbol = null) {
   newEntryOnKeypad = true;
   updateLink(result.problem_id, result.solution_id);
   if (result.status === "needs_disambiguation") {
@@ -311,15 +409,12 @@ function showResult(result) {
     return;
   }
   const verification = verificationInfo(result);
-  const meanings = [];
-  for (const [symbol, entry] of Object.entries(symbolContext)) {
-    const meaning = typeof entry === "string" ? entry : entry?.meaning;
-    if (meaning) meanings.push(symbol + " — " + meaning.replaceAll("_", " "));
-  }
-  solveStatus.textContent = result.steps_json.length ? meanings.join(" · ")
-    : [verification.label, ...meanings, verification.note].filter(Boolean).join(" · ");
+  renderDisambiguation(result.assumption_choices || {}, result);
+  const diff = previous ? renderComparison(previous, result, previousContext, symbol) : null;
+  solveStatus.textContent = result.steps_json.length ? ""
+    : [verification.label, verification.note].filter(Boolean).join(" · ");
   storageWarning.textContent = result.storage_warning || "";
-  renderSteps(result, verification);
+  renderSteps(result, verification, previous, diff);
   loadSimilar(result);
 }
 
@@ -362,7 +457,7 @@ async function restoreProblem() {
   }
 }
 
-async function solveExpression() {
+async function solveExpression(context = symbolContext, previous = null, symbol = null) {
   const latex = mf.getValue("latex");
   const domain = domainEl.value;
   if (solveBtn.disabled) return;
@@ -375,14 +470,20 @@ async function solveExpression() {
     return;
   }
   solveBtn.disabled = true;
-  clearResults();
+  // Keep the last successful assumptions and thread intact until a re-solve succeeds.
+  if (!previous) clearResults();
+  const version = viewVersion;
+  requestError.textContent = "";
   solveStatus.textContent = "Solving…";
   try {
-    const result = await request("/solve", { latex, domain, symbol_context: symbolContext });
-    if (latex !== mf.getValue("latex") || domain !== domainEl.value) return;
-    showResult(result);
+    const result = await request("/solve", { latex, domain, symbol_context: context });
+    if (version !== viewVersion) return;
+    if (previous) clearResults();
+    const previousContext = symbolContext;
+    symbolContext = context;
+    showResult(result, previous, previousContext, symbol);
   } catch (error) {
-    if (latex !== mf.getValue("latex") || domain !== domainEl.value) return;
+    if (version !== viewVersion) return;
     solveStatus.textContent = "";
     requestError.textContent = "Could not solve. " + error.message;
   } finally {
@@ -398,7 +499,7 @@ mf.addEventListener("input", () => {
 mf.addEventListener("pointerdown", () => { newEntryOnKeypad = false; });
 mf.addEventListener("keydown", () => { newEntryOnKeypad = false; });
 domainEl.addEventListener("change", resetResults);
-solveBtn.addEventListener("click", solveExpression);
+solveBtn.addEventListener("click", () => solveExpression());
 
 renderKeypad();
 restoreProblem();
