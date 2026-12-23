@@ -118,6 +118,89 @@ def test_units_in_sums_and_plain_meanings(solver):
 
 
 @pytest.mark.parametrize(
+    ("equation", "candidate", "units"),
+    [
+        (r"E=\frac{F}{q}", "F/q", {"E": "V/m", "F": "N", "q": "C"}),
+        (r"\phi=E A", "E A", {r"\phi": "V*m", "E": "V/m", "A": "m^2"}),
+        (r"\varepsilon_0=\frac{Q_{enc}}{E A}", r"\frac{Q_{enc}}{E A}",
+         {r"\varepsilon_0": "F/m", "Q_enc": "C", "E": "V/m", "A": "m^2"}),
+        ("W=Q V", "Q V", {"W": "J", "Q": "C", "V": "V"}),
+        ("Q=I t", "I t", {"Q": "C", "I": "A", "t": "s"}),
+        (r"P=\frac{W}{t}", "W/t", {"P": "W", "W": "J", "t": "s"}),
+    ],
+)
+def test_equation_dimensions_and_candidate_must_agree(solver, equation, candidate, units):
+    _, verify = solver
+    context = {symbol: {"unit": unit} for symbol, unit in units.items()}
+    assert_status(verify(equation, candidate, context), "verified")
+    assert_status(verify(equation, "2 " + candidate, context), "unverified")
+    lhs = equation.split("=")[0]
+    context[lhs]["unit"] = "s"
+    conflict = verify(equation, candidate, context)
+    assert_status(conflict, "unverified")
+    note = conflict["error_notes"][0]
+    assert "Incompatible units" in note and "second" in note
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [(None, "Missing"), ("  ", "Missing"), ("not_a_unit", "Unknown"),
+     ("m()", "Invalid"), ("V/", "Invalid")],
+)
+def test_invalid_unit_identifies_affected_symbol(solver, value, message):
+    _, verify = solver
+    result = verify("W=Q V", "Q V", {"units": {"W": "J", "Q": value, "V": "V"}})
+    assert_status(result, "unverified")
+    note = result["error_notes"][0]
+    assert message in note and "unit" in note and "Q" in note
+
+
+def test_incomplete_or_conflicting_declarations(solver):
+    _, verify = solver
+    context = {"E": {"meaning": "electric_field", "units": "V/m"}, "d": "m"}
+    incomplete = verify("V=E d", "E d", context)
+    assert_status(incomplete, "unverified")
+    assert "Missing unit for V" in incomplete["error_notes"][0]
+    context["units"] = {"V": "V", "E": "s"}
+    conflicting = verify("V=E d", "E d", context)
+    assert_status(conflicting, "unverified")
+    assert "Conflicting units for E" in conflicting["error_notes"][0]
+
+
+def test_check_equation_even_when_solver_needs_review(solver):
+    solve, verify = solver
+    equation = "W=Q V"
+    result = solve(equation)
+    assert result["status"] == "needs_review"
+    assert_status(verify(equation, result, {"W": "J", "Q": "C", "V": "V"}), "unverified")
+    mismatch = verify(equation, result, {"W": "s", "Q": "C", "V": "V"})
+    assert_status(mismatch, "unverified")
+    assert "Incompatible units" in mismatch["error_notes"][0]
+
+
+@pytest.mark.parametrize(
+    ("equation", "units"),
+    [
+        (EXPRESSIONS["Maxwell-Gauss law"],
+         {"E": "V/m", r"\rho": "C/m^3", r"\varepsilon_0": "F/m"}),
+        (r"\oint \vec{E} \cdot d\vec{A} = \frac{Q_{enc}}{\varepsilon_0}",
+         {"E": "V/m", "A": "m^2", "Q_{enc}": "C", r"\varepsilon_0": "F/m"}),
+    ],
+)
+def test_flux_units_do_not_override_manual_review(solver, equation, units):
+    solve, verify = solver
+    result = solve(equation)
+    matching = verify(equation, result, {"units": units})
+    assert_status(matching, "unverified")
+    assert len(matching["error_notes"]) == 1
+    assert "manual review" in matching["error_notes"][0]
+    mismatch = verify(equation, result, {"units": {**units, "E": "J"}})
+    assert_status(mismatch, "unverified")
+    assert mismatch["error_notes"][0] == matching["error_notes"][0]
+    assert "Incompatible units" in mismatch["error_notes"][1]
+
+
+@pytest.mark.parametrize(
     ("task", "candidate"),
     [
         (EXPRESSIONS["Schrödinger expectation value"], "1"),

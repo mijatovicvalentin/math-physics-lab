@@ -21,16 +21,18 @@ _POINTS = (sp.Rational(2, 7), sp.Rational(5, 4), sp.Rational(19, 7), sp.Rational
 
 def _read(source):
     if isinstance(source, PhysicsNotation):
-        raise ValueError(source.parse_warning)
+        return source
     text = sp.latex(source) if isinstance(source, sp.Basic) else source
     if not isinstance(text, str) or not text.strip() or "$" in text:
         raise ValueError("Missing or invalid raw LaTeX.")
     notation = preprocess_physics(text)
     if notation is not None:
-        raise ValueError(notation.parse_warning)
-    # Lark can otherwise turn prose into a product of single-letter variables.
-    if isinstance(source, str) and re.search(r"(?<![\\A-Za-z])[A-Za-z]{3,}", text):
-        raise ValueError("Unrecognized text in the LaTeX expression.")
+        return notation
+    if isinstance(source, str):
+        # A subscript such as Q_{enc} is an identifier, not prose multiplied as letters.
+        outside_subscripts = re.sub(r"_\{[A-Za-z0-9]+\}", "", text)
+        if re.search(r"(?<![\\A-Za-z])[A-Za-z]{3,}", outside_subscripts):
+            raise ValueError("Unrecognized text in the LaTeX expression.")
     if isinstance(source, sp.Basic):
         expr = source
     elif text == r"\emptyset":
@@ -45,23 +47,55 @@ def _read(source):
     return expr
 
 
+def _parse_unit(symbol, value):
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"Missing unit for {symbol}. Supply a nonempty unit string.")
+    try:
+        return _UNITS.Unit(value.strip())
+    except pint.errors.UndefinedUnitError as exc:
+        raise ValueError(f"Unknown unit for {symbol}. Use a recognized Pint unit.") from exc
+    except (pint.errors.PintError, TokenError, SyntaxError, ValueError, TypeError,
+            ArithmeticError, LookupError, AssertionError, RecursionError) as exc:
+        # Pint's expression parser can raise AssertionError for empty groups such as m().
+        raise ValueError(f"Invalid unit expression for {symbol}.") from exc
+
+
+def _unit_key(name):
+    r"""Match LaTeX keys such as \varepsilon_0 to SymPy's epsilon_{0}."""
+    if not isinstance(name, str):
+        raise ValueError("Unit declarations need symbol names.")
+    name = name.strip().removeprefix("\\")
+    name = re.sub(r"^var(epsilon|phi|pi|rho|sigma|theta)(?=_|$)", r"\1", name)
+    return re.sub(r"_\{([A-Za-z0-9]+)\}$", r"_\1", name)
+
+
 def _unit_map(context):
     if not isinstance(context, Mapping) or not isinstance(context.get("units", {}), Mapping):
         raise ValueError("Expected symbol and unit mappings.")
-    units = dict(context.get("units", {}))
+    units = {}
+
+    def declare(symbol, value):
+        key = _unit_key(symbol)
+        parsed = _parse_unit(symbol, value)
+        if key in units and not units[key].is_compatible_with(parsed):
+            raise ValueError(f"Conflicting units for {symbol}. Found {units[key]} and {parsed}.")
+        units[key] = parsed
+
+    for symbol, value in context.get("units", {}).items():
+        declare(symbol, value)
     for symbol, entry in context.items():
-        if symbol == "units" or symbol in units:
+        if symbol == "units":
             continue
         if isinstance(entry, Mapping):
-            if "unit" in entry or "units" in entry:
-                units[symbol] = entry.get("unit", entry.get("units"))
+            for key in ("unit", "units"):
+                if key in entry:
+                    declare(symbol, entry[key])
         elif isinstance(entry, str) and entry.strip():
             # Plain names such as "mass" are also used as disambiguation labels.
-            if entry in _UNIT_NAMES or len(entry) <= 3 or re.search(r"[/^*]", entry):
-                units[symbol] = entry
-    if any(not isinstance(unit, str) or not unit.strip() for unit in units.values()):
-        raise ValueError("An explicit unit must be a nonempty Pint unit string.")
-    return {name: _UNITS.Unit(unit) for name, unit in units.items()}
+            entry = entry.strip()
+            if entry in _UNIT_NAMES or len(entry) <= 3 or re.search(r"[/^*·]", entry):
+                declare(symbol, entry)
+    return units
 
 
 def _compatible(first, second):
@@ -69,12 +103,17 @@ def _compatible(first, second):
         raise ValueError(f"Incompatible units {first} and {second}.")
 
 
+def _symbol_unit(symbol, units):
+    name = symbol.name if isinstance(symbol, sp.Symbol) else symbol
+    unit = units.get(_unit_key(name))
+    if unit is None:
+        raise ValueError(f"Missing unit for {name}.")
+    return unit
+
+
 def _unit(expr, units):
     if isinstance(expr, sp.Symbol):
-        unit = units.get(sp.latex(expr), units.get(expr.name))
-        if unit is None:
-            raise ValueError(f"Missing unit for {expr.name}.")
-        return unit
+        return _symbol_unit(expr, units)
     if expr.is_number and expr.is_Atom:
         return _UNITS.dimensionless
     if isinstance(expr, sp.Integral):
@@ -108,6 +147,42 @@ def _unit(expr, units):
         _compatible(_unit(expr.args[0], units), _UNITS.dimensionless)
         return _UNITS.dimensionless
     raise ValueError("Cannot infer units for this operation.")
+
+
+def _vector_side_unit(tokens, units):
+    """Infer dimensions only for recognized token sequences, without evaluating fields."""
+    match tokens:
+        case ["closed_integral", "vector", "{", field, "}", "dot",
+              "differential", "vector", "{", area, "}"]:
+            return _symbol_unit(field, units) * _symbol_unit(area, units)
+        case ["nabla", "dot" | "cross", "vector", "{", field, "}"]:
+            return _symbol_unit(field, units) / _UNITS.meter
+        case ["fraction", "{", numerator, "}", "{", denominator, "}"]:
+            return _symbol_unit(numerator, units) / _symbol_unit(denominator, units)
+        case [symbol] | ["vector", "{", symbol, "}"] if not symbol.isnumeric():
+            return _symbol_unit(symbol, units)
+        case _:
+            return None
+
+
+def _check_equation_units(task, units):
+    if isinstance(task, sp.Equality):
+        left, right = _unit(task.lhs, units), _unit(task.rhs, units)
+    elif isinstance(task, PhysicsNotation) and task.notation_family == "vector_calculus":
+        tokens = task.normalized_tokens
+        if tokens.count("=") != 1:
+            return
+        split = tokens.index("=")
+        left = _vector_side_unit(tokens[:split], units)
+        right = _vector_side_unit(tokens[split + 1:], units)
+        if left is None or right is None:
+            return
+    else:
+        return
+    if not left.is_compatible_with(right):
+        raise ValueError(
+            f"Incompatible units in the equation. The left side has {left} and the right side has {right}."
+        )
 
 
 def _compare(actual, candidate):
@@ -203,8 +278,6 @@ def _check_roots(equation, roots):
 
 def _check(task, answer, units, at):
     if isinstance(task, sp.Equality):
-        if units:
-            _compatible(_unit(task.lhs, units), _unit(task.rhs, units))
         if isinstance(answer, sp.Equality) and task.lhs == answer.lhs:
             answer = answer.rhs
         if isinstance(answer, sp.FiniteSet) or answer == sp.S.EmptySet:
@@ -229,8 +302,17 @@ def verify(raw_latex, result, symbol_context=None, *, at=None) -> dict:
     or a direct unit abbreviation such as {"x": "m"}.
     Pass the same numerical point as solve() for derivatives evaluated at a point.
     """
+    notes = []
     try:
         task = _read(raw_latex)
+        if isinstance(task, PhysicsNotation):
+            notes.append(task.parse_warning)
+        # Check the input equation even if the engine could not produce a candidate.
+        units = _unit_map(symbol_context or {})
+        if units:
+            _check_equation_units(task, units)
+        if isinstance(task, PhysicsNotation):
+            return {"verification_status": "unverified", "error_notes": notes}
         if at is not None and (
             not isinstance(at, (int, float, sp.Number))
             or not math.isfinite(at)
@@ -244,13 +326,15 @@ def verify(raw_latex, result, symbol_context=None, *, at=None) -> dict:
             raise ValueError("The engine did not produce a solution.")
         final = output.get("final_latex")
         answer = _read(final)
+        if isinstance(answer, PhysicsNotation):
+            raise ValueError(answer.parse_warning)
         if "steps_json" in output:
             displayed = task if at is None else sp.Subs(task, task.variables[0], at)
             steps = output["steps_json"]
             expected = [sp.latex(displayed), final]
             if not isinstance(steps, list) or [s["latex"] for s in steps] != expected:
                 raise ValueError("The steps do not match the problem and candidate.")
-        exact = _check(task, answer, _unit_map(symbol_context or {}), at)
+        exact = _check(task, answer, units, at)
         verified = exact and status == "solved_symbolic" and engine == "sympy"
         return {"verification_status": "verified" if verified else "numerical_only", "error_notes": []}
     except PrecisionExhausted:
@@ -259,4 +343,4 @@ def verify(raw_latex, result, symbol_context=None, *, at=None) -> dict:
         reason = f"Invalid unit expression: {exc}"
     except (ArithmeticError, ValueError, TypeError, KeyError, NotImplementedError, sp.PolynomialError) as exc:
         reason = str(exc) or "The expression could not be verified."
-    return {"verification_status": "unverified", "error_notes": [reason]}
+    return {"verification_status": "unverified", "error_notes": [*notes, reason]}
