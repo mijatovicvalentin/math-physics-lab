@@ -4,7 +4,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Literal
 
+import psycopg
 from fastapi import FastAPI, HTTPException, Query, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
@@ -25,21 +27,42 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(lifespan=lifespan)
-frontend_origins = ["http://127.0.0.1:5500", "http://localhost:5500"]
-if frontend_origin := os.getenv("FRONTEND_ORIGIN"):
-    frontend_origins.append(frontend_origin.rstrip("/"))
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=frontend_origins,
-    allow_methods=["GET", "POST"],
-    allow_headers=["Content-Type"],
-)
+DEFAULT_FRONTEND_ORIGINS = "http://127.0.0.1:5500,http://localhost:5500"
+DATABASE_UNAVAILABLE = "Database temporarily unavailable."
+
+
+def configure_cors(application: FastAPI) -> None:
+    configured = os.getenv("FRONTEND_ORIGINS", DEFAULT_FRONTEND_ORIGINS)
+    origins = (entry.strip().rstrip("/") for entry in configured.split(","))
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=[origin for origin in origins if origin and origin != "*"],
+        allow_credentials=False,
+        allow_methods=["GET", "POST"],
+        allow_headers=["Content-Type"],
+    )
+
+
+app = FastAPI(lifespan=lifespan, debug=False)
+configure_cors(app)
 
 
 @app.exception_handler(db.DatabaseUnavailable)
 async def database_unavailable(request, exc):
-    return JSONResponse(status_code=503, content={"detail": str(exc)})
+    return JSONResponse(status_code=503, content={"detail": DATABASE_UNAVAILABLE})
+
+
+@app.exception_handler(psycopg.Error)
+@app.exception_handler(Exception)
+async def internal_error(request, exc):
+    return JSONResponse(status_code=500, content={"detail": "Internal server error."})
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request, exc):
+    # Retain field-level feedback without echoing the submitted values or exception context.
+    errors = [{key: error[key] for key in ("loc", "msg", "type")} for error in exc.errors()]
+    return JSONResponse(status_code=422, content={"detail": errors})
 
 
 def validate_raw_latex(value: str) -> str:
@@ -137,7 +160,7 @@ def _solve(problem: dict, conn=None) -> dict:
     try:
         task = parser.parse(latex)
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail="The LaTeX could not be parsed unambiguously.") from exc
 
     symbols = parser.symbols_found(task)
     candidates = disambiguator.disambiguate(symbols, context)
@@ -160,12 +183,12 @@ def _solve(problem: dict, conn=None) -> dict:
         else:
             with (db.connect() if conn is None else nullcontext(conn)) as tx:
                 saved = db.save_solution(tx, record)
-    except db.DatabaseUnavailable as exc:
+    except db.DatabaseUnavailable:
         # A computed answer remains usable without a saved discussion thread.
         saved = {
             "problem_id": None,
             "solution_id": None,
-            "storage_warning": f"Result not saved. {exc} Discussions are unavailable.",
+            "storage_warning": f"Result not saved. {DATABASE_UNAVAILABLE} Discussions are unavailable.",
         }
     return {**result, **report, **saved, "symbols_found": symbols}
 
