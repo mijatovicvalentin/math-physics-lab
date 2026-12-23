@@ -47,7 +47,7 @@ def fetch_problem(problem_id: int) -> DictRow | None:
 def problem_for_solution(conn, problem_id: int, *, lock: bool = False) -> DictRow | None:
     # Serialize concurrent auto-solve requests before checking for an existing row.
     query = """
-        SELECT id, title, domain, latex AS raw_latex, symbol_context
+        SELECT id, title, domain, latex AS raw_latex, symbol_context, normalized_ast
         FROM problems WHERE id = %s
     """
     if lock:
